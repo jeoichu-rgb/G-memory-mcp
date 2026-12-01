@@ -1345,6 +1345,8 @@ let isStreaming = false;
 let contextUsed = 0;
 let contextTotal = 200000;
 let compactionCount = 0;
+let keepaliveControl = null;
+let keepaliveRequestId = 0;
 
 const OPENROUTER_MODEL_PREFIX = 'openrouter:';
 const DEVIN_MODEL_PREFIX = 'devin:';
@@ -1360,12 +1362,12 @@ function isDevinModel(model) {
   return String(model || '').startsWith(DEVIN_MODEL_PREFIX);
 }
 
-function setActiveModel(model, showDevinControls = isDevinModel(model)) {
+function setActiveModel(model, showKeepaliveControls = isDevinModel(model) || isOpenRouterModel(model)) {
   if (!model) return;
   const select = document.getElementById('modelSelect');
   const devin = isDevinModel(model);
   select.value = model;
-  document.getElementById('devinKalButton').hidden = !showDevinControls;
+  refreshKeepaliveControl(showKeepaliveControls);
   contextTotal = isOpenRouterModel(model)
     ? OPENROUTER_CONTEXT_TOKENS
     : (devin ? DEVIN_CONTEXT_TOKENS : SUBSCRIPTION_CONTEXT_TOKENS);
@@ -1460,6 +1462,7 @@ function handleWSMessage(data) {
       localStorage.setItem('last-session-id', data.sessionId);
       clearMessages();
       renderSessions();
+      refreshKeepaliveControl();
       break;
 
     case 'session:forge_progress': {
@@ -1478,6 +1481,7 @@ function handleWSMessage(data) {
         const fs = document.getElementById('forgeStatus');
         if (fs) { fs.textContent = data.verified ? '✓ 已验证' : '✓'; setTimeout(() => fs.textContent = '', 2000); }
         closeMcpPanel();
+        refreshKeepaliveControl();
       } else {
         // 验证失败：还停在原 session，随时可以重试
         const fs = document.getElementById('forgeStatus');
@@ -1521,6 +1525,7 @@ function handleWSMessage(data) {
 
     case 'message:complete':
       finalizeMessage(data);
+      refreshKeepaliveControl();
       break;
 
     case 'system:compacted':
@@ -1551,7 +1556,7 @@ function handleWSMessage(data) {
       break;
 
     case 'config:defaults':
-      if (data.model) setActiveModel(data.model, !currentSessionId && isDevinModel(data.model));
+      if (data.model) setActiveModel(data.model, !currentSessionId && (isDevinModel(data.model) || isOpenRouterModel(data.model)));
       break;
 
     case 'config:model_changed':
@@ -1647,12 +1652,9 @@ function handleWSMessage(data) {
       showPebbleStatus(data.enabled ? 'ON' : '', data.enabled ? 'ok' : '');
       localStorage.setItem('pebble-enabled', data.enabled ? '1' : '0');
       break;
-    case 'devin:keepalive_status': {
-      const button = document.getElementById('devinKalButton');
-      const enabled = data.enabled === true;
-      button.setAttribute('aria-pressed', String(enabled));
-      button.textContent = enabled ? 'KAL 开' : 'KAL 关';
-      button.disabled = false;
+    case 'devin:keepalive_status':
+    case 'openrouter:keepalive_status': {
+      applyKeepaliveStatus(data);
       break;
     }
     case 'pebbling:message':
@@ -2422,9 +2424,10 @@ function rejectIncomingCall(reason) {
 function switchSession(id) {
   currentSessionId = id;
   const session = sessions.find(s => s.id === id);
-  document.getElementById('devinKalButton').hidden = session?.runtime !== 'devin';
+  resetDevinKeepaliveControl();
   localStorage.setItem('last-session-id', id);
   wsSend('session:switch', { sessionId: id });
+  if (session) setActiveModel(session.model);
   clearMessages();
   renderSessions();
   document.getElementById('app').classList.add('chat-open');
@@ -2439,10 +2442,8 @@ function backToSidebar() {
 ══════════════════════════════════════ */
 function switchModel() {
   const model = document.getElementById('modelSelect').value;
-  const session = sessions.find(s => s.id === currentSessionId);
-  const bound = session && (session.backend_session_id || session.turn_count > 0);
-  setActiveModel(model, bound ? session.runtime === 'devin' : isDevinModel(model));
   wsSend('config:model', { model });
+  setActiveModel(model);
 }
 
 function switchEffort() {
@@ -3550,18 +3551,59 @@ function showPebbleStatus(text, cls) {
 }
 
 function resetDevinKeepaliveControl() {
+  keepaliveControl = null;
   const button = document.getElementById('devinKalButton');
   button.disabled = true;
   button.textContent = 'KAL';
+  button.setAttribute('aria-pressed', 'false');
+}
+
+function selectedKeepaliveRuntime() {
+  const model = document.getElementById('modelSelect').value;
+  if (isDevinModel(model)) return 'devin';
+  if (isOpenRouterModel(model)) return 'openrouter';
+  return null;
+}
+
+function refreshKeepaliveControl(showControls = true) {
+  const runtime = selectedKeepaliveRuntime();
+  const button = document.getElementById('devinKalButton');
+  resetDevinKeepaliveControl();
+  button.hidden = !showControls || !runtime;
+  const requestId = ++keepaliveRequestId;
+  if (button.hidden || !currentSessionId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  wsSend(runtime + ':keepalive_status', { sessionId: currentSessionId, requestId });
+}
+
+function applyKeepaliveStatus(data) {
+  if (data.runtime !== selectedKeepaliveRuntime() || data.sessionId !== currentSessionId) return;
+  if (data.requestId != null && data.requestId !== keepaliveRequestId) return;
+  if (keepaliveControl && data.revision < keepaliveControl.revision) return;
+  keepaliveControl = data;
+  const button = document.getElementById('devinKalButton');
+  const enabled = data.enabled === true;
+  button.setAttribute('aria-pressed', String(enabled));
+  button.textContent = enabled ? 'KAL 开' : 'KAL 关';
+  button.disabled = !data.bound;
 }
 
 function toggleDevinKeepalive() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const button = document.getElementById('devinKalButton');
+  const runtime = selectedKeepaliveRuntime();
+  if (button.disabled || !keepaliveControl || !keepaliveControl.bound
+      || keepaliveControl.runtime !== runtime
+      || keepaliveControl.sessionId !== currentSessionId) return;
   const enabled = button.getAttribute('aria-pressed') !== 'true';
   button.disabled = true;
   button.textContent = 'KAL …';
-  wsSend('devin:keepalive_toggle', { enabled });
+  wsSend(runtime + ':keepalive_toggle', {
+    enabled, sessionId: currentSessionId,
+    backendSessionId: keepaliveControl.backendSessionId,
+    bindingId: keepaliveControl.bindingId,
+    revision: keepaliveControl.revision,
+    requestId: ++keepaliveRequestId,
+  });
 }
 
 function addPebblingMessage(content, source, time) {
