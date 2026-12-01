@@ -351,8 +351,9 @@ _user_msg_active = False  # True while run_claude is processing a user message
 _api_request_gateway_session_id: str | None = None
 _api_request_job: str | None = None
 # In-memory only: after a process restart the remote cache is not trusted until
-# a real API request supplies a fresh, normalized prefix again.
-_api_keepalive_snapshots: dict[str, dict] = {}
+# a real API request supplies a fresh, normalized prefix again. The key is
+# the gateway window plus a flag for unpublished Forge verification requests.
+_api_keepalive_snapshots: dict[tuple[str, bool], dict] = {}
 _api_keepalive_task: asyncio.Task | None = None
 _api_keepalive_session_id: str | None = None
 _recent_libido_memories: list[str] = []
@@ -722,6 +723,7 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
     breakpoint_count = 0
     prepared_payload = None
     request_job = _api_request_job
+    gateway_session_id = _api_request_gateway_session_id
     thinking_mode = None
     effective_effort = None
     sticky_id = _current_api_sticky_id()
@@ -735,7 +737,7 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
             upstream_path.rstrip("/").endswith(suffix)
             for suffix in ("/messages", "/chat/completions", "/responses")
         ):
-            request_session = sessions.get(_api_request_gateway_session_id)
+            request_session = sessions.get(gateway_session_id)
             if (request_session
                     and getattr(request_session, "api_adaptive_thinking", False)):
                 changed, old_thinking_mode = apply_adaptive_thinking(
@@ -847,15 +849,18 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
                 "accept", "user-agent", "http-referer", "x-title",
             }
         }
-        _api_keepalive_snapshots[sticky_id] = {
-            "payload": prepared_payload,
-            "upstream_path": upstream_path,
-            "query": request.url.query,
-            "headers": snapshot_headers,
-        }
-        _record_api_request_success(
-            sticky_id, request_started_at, job=request_job
-        )
+        if gateway_session_id in sessions:
+            verifying_forge = request_job == "forge_verify"
+            _api_keepalive_snapshots[(gateway_session_id, verifying_forge)] = {
+                "payload": prepared_payload,
+                "upstream_path": upstream_path,
+                "query": request.url.query,
+                "headers": snapshot_headers,
+                "sticky_id": sticky_id,
+                "last_request_at": request_started_at,
+            }
+            if not verifying_forge and _api_request_gateway_session_id == gateway_session_id:
+                _record_api_request_success(sticky_id, request_started_at, job=request_job)
 
     async def _stream_upstream():
         try:
@@ -925,6 +930,13 @@ def _response_output_summary(data: dict) -> tuple[str | None, list[str], str]:
     return stop_reason, block_types, preview
 
 
+def _api_keepalive_snapshot(session_id: str | None, sticky_id: str | None) -> dict | None:
+    snapshot = _api_keepalive_snapshots.get((session_id, False))
+    if snapshot and snapshot["sticky_id"] == sticky_id:
+        return snapshot
+    return None
+
+
 async def run_api_cache_keepalive(session: "Session") -> dict:
     """Refresh the active API cache without touching the CC transcript."""
     global _api_keepalive_task, _api_keepalive_session_id
@@ -933,8 +945,8 @@ async def run_api_cache_keepalive(session: "Session") -> dict:
     if not binding["bound"] or not binding["enabled"]:
         return {"attempted": False, "success": False, "hit": False}
     sticky_id = state.get("sticky_session_id")
-    snapshot = _api_keepalive_snapshots.get(sticky_id)
-    if not sticky_id or not snapshot or state.get("keepalive_breaker"):
+    snapshot = _api_keepalive_snapshot(session.id, sticky_id)
+    if not snapshot or state.get("keepalive_breaker"):
         return {"attempted": False, "success": False, "hit": False}
 
     payload = build_keepalive_payload(snapshot.get("payload"))
@@ -1046,6 +1058,7 @@ async def run_api_cache_keepalive(session: "Session") -> dict:
                 sticky_session_id=sticky_id,
             )
     state["last_api_request_at"] = started_at
+    snapshot["last_request_at"] = started_at
     peb_state["t_cache"] = started_at
     state["last_job"] = "keepalive"
     state["last_job_at"] = started_at
@@ -4398,8 +4411,7 @@ async def run_devin_background_oneshot(
                     session.devin_session_id, prompt, on_update
                 )
             except DevinAcpError as exc:
-                if (job == "keepalive" or "session" not in str(exc).casefold()
-                        or _user_msg_active):
+                if "session" not in str(exc).casefold() or _user_msg_active:
                     raise
                 client.forget(session.devin_session_id)
                 text_parts.clear()
@@ -4421,6 +4433,10 @@ async def run_devin_background_oneshot(
                 await client.set_effort(
                     session.devin_session_id, session.effort, loaded
                 )
+                if (_user_msg_active or (job == "keepalive"
+                        and (not _devin_scheduler_state()["keepalive_enabled"]
+                             or session is not _active_devin_scheduler_session()))):
+                    return "", "", [], None
                 result = await client.prompt(
                     session.devin_session_id, prompt, on_update
                 )
@@ -5081,7 +5097,7 @@ async def run_api_scheduler_if_due(session: "Session") -> bool:
             and keepalive_enabled_for_runtime(
                 session.runtime, bool(peb_state.get("enabled"))
             )
-            and sticky_id in _api_keepalive_snapshots
+            and _api_keepalive_snapshot(session.id, sticky_id)
             and not state.get("keepalive_breaker")
         )
         choice = choose_background_job(
@@ -6882,8 +6898,8 @@ def _bind_api_scheduler(session: Session, real_user: bool = False):
     logical_id = _logical_session_root(session)
     sticky_id = sticky_session_id(logical_id)
     state = _api_scheduler_state()
-    changed = state.get("logical_session_id") != logical_id
-    if state.get("gateway_session_id") != session.id:
+    changed = state.get("gateway_session_id") != session.id
+    if changed:
         state["keepalive_revision"] += 1
     state.update({
         "active": True,
@@ -6895,9 +6911,9 @@ def _bind_api_scheduler(session: Session, real_user: bool = False):
             if _openrouter_api_key() else None
         ),
     })
-    if changed:
-        _api_keepalive_snapshots.clear()
-        state["last_api_request_at"] = 0.0
+    if changed or not state["last_api_request_at"]:
+        snapshot = _api_keepalive_snapshot(session.id, sticky_id)
+        state["last_api_request_at"] = snapshot["last_request_at"] if snapshot else 0.0
     if changed or real_user:
         state["keepalive_misses"] = 0
         state["keepalive_breaker"] = False
@@ -6994,14 +7010,18 @@ def _bind_runtime_scheduler(session: Session, real_user: bool = False) -> None:
         _suspend_devin_scheduler()
 
 
-def _adopt_background_session_after_forge(
-    session: Session, request_at: float | None = None,
-) -> None:
-    """Move every background binding to the verified forged session route."""
+def _bind_background_session(session: Session) -> None:
     peb_state["pebbling_session_id"] = session.id
     peb_state["backend_runtime"] = session.runtime
     peb_state["backend_session_id"] = _session_backend_id(session)
     _bind_runtime_scheduler(session, real_user=False)
+
+
+def _adopt_background_session_after_forge(
+    session: Session, request_at: float | None = None,
+) -> None:
+    """Move every background binding to the verified forged session route."""
+    _bind_background_session(session)
     if session.runtime == DEVIN_RUNTIME and request_at:
         _record_devin_request_success(session, request_at)
     parent_id = session.inherited_from
@@ -7063,15 +7083,33 @@ def _keepalive_status(session: Session | None, runtime: str) -> dict:
     }
 
 
+def _openrouter_keepalive_status(session: Session | None) -> dict:
+    status = _keepalive_status(session, OPENROUTER_RUNTIME)
+    can_toggle = bool(
+        _session_is_registered(session)
+        and status["backendSessionId"] not in (None, "", "tmux", "channel")
+    )
+    status["enabled"] = status["enabled"] and status["bound"]
+    status["canToggle"] = status["bound"] = can_toggle
+    if can_toggle:
+        status["bindingId"] = sticky_session_id(_logical_session_root(session))
+        status["waitingForSnapshot"] = not _api_keepalive_snapshot(
+            session.id, status["bindingId"]
+        )
+    return status
+
+
 def _devin_keepalive_status(
     session: Session | None, pending_runtime: str | None = None,
 ) -> dict:
-    """Report the Devin switch independently of the current scheduler binding."""
+    """Let existing Devin windows take over the current keepalive target."""
     state = _devin_scheduler_state()
     can_toggle = (
         pending_runtime == DEVIN_RUNTIME if session is None
         else session.runtime == DEVIN_RUNTIME and _session_is_registered(session)
     )
+    backend_id = _session_backend_id(session) if can_toggle else None
+    is_target = bool(not backend_id or _keepalive_status(session, DEVIN_RUNTIME)["bound"])
     return {
         "event": "devin:keepalive_status",
         "runtime": DEVIN_RUNTIME,
@@ -7079,7 +7117,7 @@ def _devin_keepalive_status(
         "canToggle": can_toggle,
         # Open tabs from before canToggle use bound to enable the button.
         "bound": can_toggle,
-        "enabled": state["keepalive_enabled"],
+        "enabled": state["keepalive_enabled"] and is_target,
         "revision": state["keepalive_switch_revision"],
     }
 
@@ -7133,9 +7171,9 @@ async def _handle_keepalive_control(
         status = _devin_keepalive_status(session, pending_runtime)
         can_toggle = status["canToggle"]
     else:
-        status = _keepalive_status(session, runtime)
+        status = _openrouter_keepalive_status(session)
         can_toggle = (
-            status["bound"]
+            status["canToggle"]
             and data.get("backendSessionId") == status["backendSessionId"]
             and data.get("bindingId") == status["bindingId"]
         )
@@ -7145,13 +7183,36 @@ async def _handle_keepalive_control(
         and isinstance(data.get("enabled"), bool)
     )
     if action == "keepalive_toggle" and accepted:
+        if session and _session_backend_id(session):
+            bound = _keepalive_status(session, runtime)["bound"]
+            needs_binding = not bound or peb_state.get("pebbling_session_id") != session.id
+            if data["enabled"] and needs_binding:
+                if _user_msg_active or _api_request_job:
+                    await ws.send_json({
+                        "event": "system:error",
+                        "message": "网关正在处理另一轮请求，结束后再开启这个窗口的 KAL",
+                    })
+                    await ws.send_json({**status, "requestId": data.get("requestId")})
+                    return
+                _bind_background_session(session)
+                if runtime == DEVIN_RUNTIME:
+                    state = _devin_scheduler_state()
+                    if not state["last_request_at"]:
+                        state["last_request_at"] = session.last_active.timestamp()
+                    state["last_keepalive_attempt_at"] = time_mod.time()
+                    state["keepalive_switch_revision"] += 1
+                else:
+                    _api_scheduler_state()["keepalive_revision"] += 1
+                save_peb_state()
+            elif not data["enabled"] and not bound:
+                # A previous target cannot turn off keepalive for the new one.
+                await ws.send_json({**status, "requestId": data.get("requestId")})
+                return
         if runtime == DEVIN_RUNTIME:
             await _set_devin_keepalive_enabled(data["enabled"])
             status = _devin_keepalive_status(session, pending_runtime)
             updates = (
-                client.send_json({
-                    **status, "sessionId": sid, "canToggle": True, "bound": True,
-                })
+                client.send_json(_devin_keepalive_status(sessions.get(sid), DEVIN_RUNTIME))
                 for client, sid in list(_frontend_ws_sessions.values())
                 if client is not ws and (
                     sid is None or getattr(sessions.get(sid), "runtime", None) == DEVIN_RUNTIME
@@ -7159,11 +7220,11 @@ async def _handle_keepalive_control(
             )
         else:
             await _set_openrouter_keepalive_enabled(data["enabled"], session)
-            status = _keepalive_status(session, runtime)
+            status = _openrouter_keepalive_status(session)
             updates = (
-                client.send_json(status)
+                client.send_json(_openrouter_keepalive_status(sessions[sid]))
                 for client, sid in list(_frontend_ws_sessions.values())
-                if sid == session.id and client is not ws
+                if client is not ws and getattr(sessions.get(sid), "runtime", None) == runtime
             )
         await asyncio.gather(*updates, return_exceptions=True)
     elif action == "keepalive_toggle":
@@ -7703,6 +7764,7 @@ async def websocket_endpoint(ws: WebSocket):
                         if item.get("session_id") != sid
                     ]
                     api_state = _api_scheduler_state()
+                    _api_keepalive_snapshots.pop((sid, False), None)
                     if api_state.get("gateway_session_id") == sid:
                         api_state.update({
                             "active": False,
@@ -7710,7 +7772,6 @@ async def websocket_endpoint(ws: WebSocket):
                             "logical_session_id": None,
                             "sticky_session_id": None,
                         })
-                        _api_keepalive_snapshots.clear()
                         _set_api_request_context(None)
                     devin_state = _devin_scheduler_state()
                     if devin_state.get("gateway_session_id") == sid:
@@ -7906,10 +7967,12 @@ async def websocket_endpoint(ws: WebSocket):
                                         "stage": "verifying",
                                         "message": "裁剪完成，正在验证新session…"})
                     previous_adaptive = src_session.api_adaptive_thinking
+                    forge_snapshot = None
                     if src_session.runtime == OPENROUTER_RUNTIME:
                         # The verifier writes the first turn of the forged
                         # transcript, so migrate that request at the boundary.
                         src_session.api_adaptive_thinking = True
+                        _set_api_request_job("forge_verify")
                     try:
                         verdict = await verify_forged_session(
                             result["new_id"], src_route["model"],
@@ -7917,6 +7980,9 @@ async def websocket_endpoint(ws: WebSocket):
                         )
                     finally:
                         src_session.api_adaptive_thinking = previous_adaptive
+                        if src_session.runtime == OPENROUTER_RUNTIME:
+                            _set_api_request_job(None)
+                            forge_snapshot = _api_keepalive_snapshots.pop((src_sid, True), None)
                     if not verdict["ok"]:
                         await ws.send_json({"event": "session:forge_result",
                                             "ok": False, "error": verdict["error"]})
@@ -7964,6 +8030,8 @@ async def websocket_endpoint(ws: WebSocket):
                     current_session = session
                     _bind_frontend_ws(ws, sid)
                     _set_dashboard_session(session)
+                    if forge_snapshot:
+                        _api_keepalive_snapshots[(sid, False)] = forge_snapshot
                     _adopt_background_session_after_forge(session)
                     pending_model = session.model
                     pending_effort = session.effort
@@ -7975,7 +8043,7 @@ async def websocket_endpoint(ws: WebSocket):
                         "sessionId": sid,
                         "model": session.model,
                         "keepaliveStatus": (
-                            _keepalive_status(session, OPENROUTER_RUNTIME)
+                            _openrouter_keepalive_status(session)
                             if session.runtime == OPENROUTER_RUNTIME else None
                         ),
                         "events": result["events"],
@@ -8703,16 +8771,9 @@ async def websocket_endpoint(ws: WebSocket):
                     peb_state["pebbling_history"] = []
                     sid = data.get("sessionId") or (current_session.id if current_session else None)
                     if sid:
-                        peb_state["pebbling_session_id"] = sid
                         target_session = sessions.get(sid)
                         if target_session:
-                            peb_state["backend_runtime"] = target_session.runtime
-                            peb_state["backend_session_id"] = _session_backend_id(
-                                target_session
-                            )
-                            _bind_runtime_scheduler(
-                                target_session, real_user=False
-                            )
+                            _bind_background_session(target_session)
                 save_peb_state()
                 log.info(f"Pebbling {'enabled' if enabled else 'disabled'} → session={peb_state.get('pebbling_session_id')}")
                 await ws.send_json({"event": "pebbling:status", "enabled": enabled, "session_id": peb_state.get("pebbling_session_id")})
@@ -9956,7 +10017,7 @@ async def pebbling_status():
         and not api_state["keepalive_breaker"] else None
     )
     api_state["snapshot_ready"] = bool(
-        api_state.get("sticky_session_id") in _api_keepalive_snapshots
+        _api_keepalive_snapshot(api_state["gateway_session_id"], api_state["sticky_session_id"])
     )
     devin_state = dict(_devin_scheduler_state())
     devin_last_request = float(

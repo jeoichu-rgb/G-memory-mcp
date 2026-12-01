@@ -3594,6 +3594,11 @@ function applyKeepaliveStatus(data) {
   button.setAttribute('aria-pressed', String(enabled));
   button.textContent = enabled ? 'KAL 开' : 'KAL 关';
   button.disabled = !(data.canToggle ?? data.bound);
+  const routeLabel = data.runtime === 'devin' ? 'Devin' : 'OpenRouter';
+  button.setAttribute('aria-label', routeLabel + ' 缓存保活');
+  button.title = enabled && data.waitingForSnapshot
+    ? 'KAL 已开启，等这个窗口完成一轮对话后开始保活'
+    : routeLabel + ' 缓存保活';
 }
 
 function toggleDevinKeepalive() {

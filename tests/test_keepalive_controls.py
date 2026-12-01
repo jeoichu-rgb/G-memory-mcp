@@ -27,6 +27,9 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
             "_api_scheduler_state", "_devin_scheduler_state", "load_peb_state",
             "save_peb_state", "_session_is_registered", "_session_backend_id",
             "_logical_session_root", "_keepalive_status", "_devin_keepalive_status",
+            "_openrouter_keepalive_status", "_api_keepalive_snapshot",
+            "_bind_background_session", "_active_devin_scheduler_session",
+            "run_devin_scheduler_if_due", "run_devin_background_oneshot",
             "_handle_keepalive_control",
             "_set_openrouter_keepalive_enabled", "_set_devin_keepalive_enabled",
             "_bind_api_scheduler", "_bind_devin_scheduler", "run_api_cache_keepalive",
@@ -47,8 +50,10 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         self.path = Path(self.directory.name) / "state.json"
         self.api = SimpleNamespace(id="api-chat", runtime="openrouter",
                                    cc_session_id="cc-api", inherited_from=None)
-        self.devin = SimpleNamespace(id="devin-chat", runtime="devin",
-                                     devin_session_id="acp-devin")
+        self.devin = SimpleNamespace(
+            id="devin-chat", runtime="devin", devin_session_id="acp-devin",
+            last_active=datetime.fromtimestamp(4000.0, timezone.utc), _in_call=False,
+        )
         self.ws = SimpleNamespace(send_json=AsyncMock())
         self.scope = {
             "Session": object, "WebSocket": object, "asyncio": asyncio,
@@ -63,7 +68,10 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
             "_devin_background_job": None, "_devin_background_session_id": None,
             "_devin_client": SimpleNamespace(running=True, cancel=AsyncMock()),
             "DevinAcpError": RuntimeError, "_openrouter_api_key": lambda: "test-key",
-            "_set_api_request_context": Mock(), "api_diag": Mock(),
+            "_set_api_request_context": Mock(), "_set_api_request_job": Mock(),
+            "_user_msg_active": False, "_api_request_job": None, "api_diag": Mock(),
+            "_devin_background_lock": asyncio.Lock(), "_devin_scheduler_lock": asyncio.Lock(),
+            "DEVIN_KEEPALIVE_INTERVAL": 240, "API_SCHEDULER_INTERVAL": 3000,
             "log": logging.getLogger("test-keepalive-controls"),
         }
         exec(compile(ast.Module(body=nodes, type_ignores=[]),
@@ -80,7 +88,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         if session.runtime == "devin":
             status = self.scope["_devin_keepalive_status"](session, None)
         else:
-            status = self.scope["_keepalive_status"](session, session.runtime)
+            status = self.scope["_openrouter_keepalive_status"](session)
         return {**status, "enabled": enabled, "requestId": 1}
 
     async def control(self, session, event, data, pending_runtime=None):
@@ -159,7 +167,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                 parent.last_active = other.last_active = datetime.now(timezone.utc)
                 parent.to_dict = lambda session=parent: {"id": session.id}
                 other.to_dict = lambda session=other: {"id": session.id}
-                self.scope["_bind_runtime_scheduler"](parent)
+                self.scope["_bind_background_session"](parent)
                 previous = self.request(parent, enabled=False)
                 old_enabled = parent is self.api
                 child = FakeSession(
@@ -171,6 +179,12 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                 async def forge_devin(_):
                     self.scope["sessions"][child.id] = child
                     return {"ok": True, "session": child, "verified": True}
+
+                async def verify_openrouter(*args):
+                    self.scope["_api_keepalive_snapshots"][(parent.id, True)] = {
+                        "sticky_id": previous["bindingId"], "last_request_at": 5000.0,
+                    }
+                    return {"ok": True, "real_id": "cc-new"}
 
                 self.scope.update({
                     "Session": lambda sid: FakeSession(id=sid, last_active=parent.last_active),
@@ -189,7 +203,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                         "new_id": "draft", "events": 1, "tokens": 1, "time_range": "",
                     }),
                     "get_context_items_for_injection": Mock(return_value=[]),
-                    "verify_forged_session": AsyncMock(return_value={"ok": True, "real_id": "cc-new"}),
+                    "verify_forged_session": verify_openrouter,
                     "merge_pending_core_at_boundary": AsyncMock(return_value={}),
                     "_archive_diary_segments": AsyncMock(return_value={"ok": True}),
                     "_set_dashboard_session": Mock(), "_set_tmux_cc_id": Mock(),
@@ -244,6 +258,9 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                 if parent is self.api:
                     self.assertEqual(status["backendSessionId"], "cc-new")
                     self.assertEqual(status["bindingId"], previous["bindingId"])
+                    self.assertFalse(status["waitingForSnapshot"])
+                    self.assertEqual(self.api_state["last_api_request_at"], 5000.0)
+                    self.assertNotIn((parent.id, True), self.scope["_api_keepalive_snapshots"])
                 else:
                     self.assertTrue(status["canToggle"])
                     self.assertEqual(self.devin_state["backend_session_id"], "acp-new")
@@ -316,12 +333,102 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.devin_state["keepalive_enabled"])
         other_status = other_ws.send_json.await_args.args[0]
         self.assertEqual(other_status["sessionId"], another.id)
-        self.assertTrue(other_status["enabled"])
+        self.assertFalse(other_status["enabled"])
+        self.assertEqual(self.devin_state["gateway_session_id"], self.devin.id)
         await self.control(self.devin, "devin:keepalive_toggle", {**pending, "enabled": False})
         self.assertTrue(self.devin_state["keepalive_enabled"])
         stale_session = self.request(another, False)
         await self.control(self.devin, "devin:keepalive_toggle", stale_session)
         self.assertTrue(self.devin_state["keepalive_enabled"])
+
+    async def test_old_devin_window_takes_over_and_runs_after_four_minutes(self):
+        child = SimpleNamespace(
+            id="devin-child", runtime="devin", devin_session_id="acp-child",
+        )
+        self.scope["sessions"][child.id] = child
+        self.scope["_bind_background_session"](child)
+        self.devin_state["keepalive_enabled"] = True
+        current = self.request(self.devin, True)
+        self.assertFalse(self.scope["_devin_keepalive_status"](self.devin)["enabled"])
+        self.assertEqual(self.devin_state["backend_session_id"], "acp-child")
+        await self.control(self.devin, "devin:keepalive_toggle", current)
+        self.assertTrue(self.ws.send_json.await_args.args[0]["enabled"])
+        self.assertEqual(self.scope["peb_state"]["pebbling_session_id"], self.devin.id)
+        self.assertEqual(self.devin_state["backend_session_id"], "acp-devin")
+        schedule = self.scope["run_devin_scheduler_if_due"]
+        keepalive = AsyncMock(return_value=True)
+        self.scope["run_devin_keepalive"] = keepalive
+        self.assertFalse(await schedule(self.devin))
+        self.scope["time_mod"].time = lambda: 5240.0
+        self.assertTrue(await schedule(self.devin))
+        keepalive.assert_awaited_once_with(self.devin)
+
+    async def test_devin_keepalive_reloads_only_the_selected_old_acp_session(self):
+        self.devin_state["keepalive_enabled"] = True
+        self.devin.devin_cumulative_cost = 0.0
+        self.devin.effort = "medium"
+        result = SimpleNamespace(stop_reason="end_turn", usage={})
+        client = SimpleNamespace(
+            prompt=AsyncMock(side_effect=[RuntimeError("session not loaded"), result]),
+            load_session=AsyncMock(return_value={}), forget=Mock(), set_effort=AsyncMock(),
+        )
+        self.scope.update({
+            "_get_devin_client": lambda: client, "_devin_mcp_servers": lambda: [],
+            "_devin_config_options": lambda _: [], "_devin_actual_model": lambda _: "test-model",
+            "devin_cache_read_tokens": lambda _: None, "save_session_meta": Mock(),
+        })
+        run = self.scope["run_devin_background_oneshot"]
+        _, _, _, usage = await run("kal", self.devin, job="keepalive")
+        self.assertIsNotNone(usage)
+        client.load_session.assert_awaited_once_with("acp-devin", mcp_servers=[])
+        self.assertEqual(
+            [call.args[:2] for call in client.prompt.await_args_list],
+            [("acp-devin", "kal"), ("acp-devin", "kal")],
+        )
+
+        async def load_then_disable(*args, **kwargs):
+            self.devin_state["keepalive_enabled"] = False
+            return {}
+
+        client.prompt.reset_mock(side_effect=True)
+        client.prompt.side_effect = RuntimeError("session not loaded")
+        client.load_session.side_effect = load_then_disable
+        _, _, _, usage = await run("kal", self.devin, job="keepalive")
+        self.assertIsNone(usage)
+        client.prompt.assert_awaited_once()
+
+    async def test_old_openrouter_window_uses_its_own_prefix_even_in_same_forge_lineage(self):
+        child = SimpleNamespace(
+            id="api-child", runtime="openrouter", cc_session_id="cc-child",
+            inherited_from=self.api.id,
+        )
+        self.scope["sessions"][child.id] = child
+        sticky_id = sticky_session_id(self.api.id)
+        snapshot = self.scope["_api_keepalive_snapshot"]
+        snapshots = self.scope["_api_keepalive_snapshots"]
+        snapshots[(child.id, False)] = {"sticky_id": sticky_id, "last_request_at": 4500.0}
+        self.scope["_bind_background_session"](child)
+
+        status = self.scope["_openrouter_keepalive_status"](self.api)
+        self.assertTrue(status["canToggle"])
+        self.assertFalse(status["enabled"])
+        self.assertTrue(status["waitingForSnapshot"])
+        self.assertIsNone(snapshot(self.api.id, sticky_id))
+        await self.control(self.api, "openrouter:keepalive_toggle", {**status, "enabled": True})
+        self.assertTrue(self.ws.send_json.await_args.args[0]["enabled"])
+        self.assertEqual(self.scope["peb_state"]["backend_session_id"], self.api.cc_session_id)
+        self.assertEqual(self.api_state["last_api_request_at"], 0)
+        self.assertFalse(
+            (await self.scope["run_api_cache_keepalive"](self.api))["attempted"]
+        )
+
+        snapshots[(self.api.id, False)] = {"sticky_id": sticky_id, "last_request_at": 4000.0}
+        self.scope["_bind_background_session"](child)
+        await self.control(self.api, "openrouter:keepalive_toggle", self.request(self.api, True))
+        self.assertEqual(self.api_state["last_api_request_at"], 4000.0)
+        self.assertFalse(self.ws.send_json.await_args.args[0]["waitingForSnapshot"])
+        self.assertIs(snapshot(self.api.id, sticky_id), snapshots[(self.api.id, False)])
+        self.assertIs(snapshot(child.id, sticky_id), snapshots[(child.id, False)])
 
     async def test_devin_model_selection_can_toggle_before_creating_a_session(self):
         data = {"enabled": True, "sessionId": None, "revision": 0}
@@ -362,7 +469,10 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
             "OPENROUTER_CACHE_CONFIG": SimpleNamespace(upstream_base_url="test"),
             "os": SimpleNamespace(getenv=lambda key, default: default),
         })
-        self.scope["_api_keepalive_snapshots"][self.api_state["sticky_session_id"]] = {"payload": {}}
+        self.scope["_api_keepalive_snapshots"][(self.api.id, False)] = {
+            "payload": {}, "sticky_id": self.api_state["sticky_session_id"],
+            "last_request_at": 5000.0,
+        }
         pending = asyncio.create_task(self.scope["run_api_cache_keepalive"](self.api))
         await asyncio.wait_for(started.wait(), timeout=2)
         return pending, finish
