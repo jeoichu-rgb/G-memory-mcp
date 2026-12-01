@@ -3571,7 +3571,8 @@ function refreshKeepaliveControl(showControls = true) {
   resetDevinKeepaliveControl();
   button.hidden = !showControls || !runtime;
   const requestId = ++keepaliveRequestId;
-  if (button.hidden || !currentSessionId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (button.hidden || (!currentSessionId && runtime !== 'devin')
+      || !ws || ws.readyState !== WebSocket.OPEN) return;
   wsSend(runtime + ':keepalive_status', { sessionId: currentSessionId, requestId });
 }
 
@@ -3584,14 +3585,14 @@ function applyKeepaliveStatus(data) {
   const enabled = data.enabled === true;
   button.setAttribute('aria-pressed', String(enabled));
   button.textContent = enabled ? 'KAL 开' : 'KAL 关';
-  button.disabled = !data.bound;
+  button.disabled = !(data.canToggle ?? data.bound);
 }
 
 function toggleDevinKeepalive() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   const button = document.getElementById('devinKalButton');
   const runtime = selectedKeepaliveRuntime();
-  if (button.disabled || !keepaliveControl || !keepaliveControl.bound
+  if (button.disabled || !keepaliveControl
       || keepaliveControl.runtime !== runtime
       || keepaliveControl.sessionId !== currentSessionId) return;
   const enabled = button.getAttribute('aria-pressed') !== 'true';

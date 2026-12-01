@@ -631,6 +631,7 @@ def _devin_scheduler_state() -> dict:
         "last_keepalive_min_cached_tokens": None,
         "keepalive_enabled": False,
         "keepalive_revision": 0,
+        "keepalive_switch_revision": 0,
         "keepalive_misses": 0,
         "keepalive_breaker": False,
         "last_job": None,
@@ -1795,6 +1796,7 @@ def load_peb_state() -> dict:
             "last_request_at": 0.0,
             "keepalive_enabled": False,
             "keepalive_revision": 0,
+            "keepalive_switch_revision": 0,
             "keepalive_misses": 0,
             "keepalive_breaker": False,
             "last_job": None,
@@ -7061,8 +7063,21 @@ def _keepalive_status(session: Session | None, runtime: str) -> dict:
     }
 
 
-def _devin_keepalive_status() -> dict:
-    return _keepalive_status(_active_devin_scheduler_session(), DEVIN_RUNTIME)
+def _devin_keepalive_status(session: Session | None, pending_runtime: str | None) -> dict:
+    """Report the Devin switch independently of the current scheduler binding."""
+    state = _devin_scheduler_state()
+    can_toggle = (
+        pending_runtime == DEVIN_RUNTIME if session is None
+        else session.runtime == DEVIN_RUNTIME and _session_is_registered(session)
+    )
+    return {
+        "event": "devin:keepalive_status",
+        "runtime": DEVIN_RUNTIME,
+        "sessionId": session.id if session else None,
+        "canToggle": can_toggle,
+        "enabled": state["keepalive_enabled"],
+        "revision": state["keepalive_switch_revision"],
+    }
 
 
 async def _set_openrouter_keepalive_enabled(enabled: bool, session: Session) -> None:
@@ -7080,11 +7095,12 @@ async def _set_openrouter_keepalive_enabled(enabled: bool, session: Session) -> 
         _api_keepalive_task.cancel()
 
 
-async def _set_devin_keepalive_enabled(enabled: bool, session: Session) -> None:
+async def _set_devin_keepalive_enabled(enabled: bool) -> None:
     state = _devin_scheduler_state()
     if state["keepalive_enabled"] != enabled:
         state["keepalive_enabled"] = enabled
         state["keepalive_revision"] += 1
+        state["keepalive_switch_revision"] += 1
         if enabled:
             state["keepalive_misses"] = 0
             state["keepalive_breaker"] = False
@@ -7095,8 +7111,7 @@ async def _set_devin_keepalive_enabled(enabled: bool, session: Session) -> None:
         save_peb_state()
         log.info("Devin keepalive %s manually", "enabled" if enabled else "disabled")
 
-    if (not enabled and _devin_background_job == "keepalive"
-            and _devin_background_session_id == session.devin_session_id):
+    if not enabled and _devin_background_job == "keepalive":
         if _devin_background_session_id and _devin_client and _devin_client.running:
             try:
                 await _devin_client.cancel(_devin_background_session_id)
@@ -7106,32 +7121,45 @@ async def _set_devin_keepalive_enabled(enabled: bool, session: Session) -> None:
 
 async def _handle_keepalive_control(
     ws: WebSocket, session: Session | None, event: str, data: dict,
+    pending_runtime: str | None = None,
 ) -> None:
     """Reject stale or cross-route controls before touching either scheduler."""
     runtime, action = event.split(":", 1)
-    status = _keepalive_status(session, runtime)
-    is_current = bool(
-        session and data.get("sessionId") == session.id
-        and session.runtime == runtime
-    )
-    accepted = bool(
-        is_current and status["bound"]
-        and data.get("backendSessionId") == status["backendSessionId"]
-        and data.get("bindingId") == status["bindingId"]
+    if runtime == DEVIN_RUNTIME:
+        status = _devin_keepalive_status(session, pending_runtime)
+        can_toggle = status["canToggle"]
+    else:
+        status = _keepalive_status(session, runtime)
+        can_toggle = (
+            status["bound"]
+            and data.get("backendSessionId") == status["backendSessionId"]
+            and data.get("bindingId") == status["bindingId"]
+        )
+    accepted = (
+        can_toggle and data.get("sessionId") == status["sessionId"]
         and data.get("revision") == status["revision"]
         and isinstance(data.get("enabled"), bool)
     )
     if action == "keepalive_toggle" and accepted:
-        if runtime == OPENROUTER_RUNTIME:
-            await _set_openrouter_keepalive_enabled(data["enabled"], session)
+        if runtime == DEVIN_RUNTIME:
+            await _set_devin_keepalive_enabled(data["enabled"])
+            status = _devin_keepalive_status(session, pending_runtime)
+            updates = (
+                client.send_json({**status, "sessionId": sid, "canToggle": True})
+                for client, sid in list(_frontend_ws_sessions.values())
+                if client is not ws and (
+                    sid is None or getattr(sessions.get(sid), "runtime", None) == DEVIN_RUNTIME
+                )
+            )
         else:
-            await _set_devin_keepalive_enabled(data["enabled"], session)
-        status = _keepalive_status(session, runtime)
-        await asyncio.gather(*(
-            client.send_json(status)
-            for client, sid in list(_frontend_ws_sessions.values())
-            if sid == session.id and client is not ws
-        ), return_exceptions=True)
+            await _set_openrouter_keepalive_enabled(data["enabled"], session)
+            status = _keepalive_status(session, runtime)
+            updates = (
+                client.send_json(status)
+                for client, sid in list(_frontend_ws_sessions.values())
+                if sid == session.id and client is not ws
+            )
+        await asyncio.gather(*updates, return_exceptions=True)
     elif action == "keepalive_toggle":
         log.warning("Rejected stale keepalive toggle: runtime=%s session=%s",
                     runtime, data.get("sessionId"))
@@ -7514,8 +7542,6 @@ async def websocket_endpoint(ws: WebSocket):
         "enabled": peb_state.get("enabled", False),
         "session_id": peb_state.get("pebbling_session_id"),
     })
-    await ws.send_json(_devin_keepalive_status())
-
     # Send last-used model so frontend dropdown matches
     await ws.send_json({
         "event": "config:defaults",
@@ -8650,7 +8676,9 @@ async def websocket_endpoint(ws: WebSocket):
                 "devin:keepalive_toggle", "devin:keepalive_status",
                 "openrouter:keepalive_toggle", "openrouter:keepalive_status",
             ):
-                await _handle_keepalive_control(ws, current_session, event, data)
+                await _handle_keepalive_control(
+                    ws, current_session, event, data, _runtime_for_model(pending_model)
+                )
 
             elif event in ("keepalive:toggle", "pebbling:toggle"):
                 enabled = data.get("enabled", False)

@@ -23,9 +23,10 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "_api_scheduler_state", "_devin_scheduler_state", "load_peb_state",
             "save_peb_state", "_session_is_registered", "_session_backend_id",
-            "_logical_session_root", "_keepalive_status", "_handle_keepalive_control",
+            "_logical_session_root", "_keepalive_status", "_devin_keepalive_status",
+            "_handle_keepalive_control",
             "_set_openrouter_keepalive_enabled", "_set_devin_keepalive_enabled",
-            "_bind_api_scheduler", "run_api_cache_keepalive",
+            "_bind_api_scheduler", "_bind_devin_scheduler", "run_api_cache_keepalive",
         }
         tree = ast.parse(GATEWAY_PATH.read_text(encoding="utf-8"))
         nodes = [node for node in tree.body
@@ -66,11 +67,16 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                                 backend_session_id=self.devin.devin_session_id)
 
     def request(self, session, enabled):
-        status = self.scope["_keepalive_status"](session, session.runtime)
+        if session.runtime == "devin":
+            status = self.scope["_devin_keepalive_status"](session, None)
+        else:
+            status = self.scope["_keepalive_status"](session, session.runtime)
         return {**status, "enabled": enabled, "requestId": 1}
 
-    async def control(self, session, event, data):
-        await self.scope["_handle_keepalive_control"](self.ws, session, event, data)
+    async def control(self, session, event, data, pending_runtime=None):
+        await self.scope["_handle_keepalive_control"](
+            self.ws, session, event, data, pending_runtime
+        )
 
     async def test_each_route_changes_only_its_own_persisted_switch(self):
         self.assertTrue(self.api_state["keepalive_enabled"])
@@ -154,16 +160,54 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(loaded["api_scheduler"]["keepalive_enabled"])
         self.assertTrue(loaded["devin_scheduler"]["keepalive_enabled"])
 
-    async def test_devin_off_cancels_only_matching_acp_keepalive(self):
+    async def test_unbound_devin_chat_can_toggle_without_rebinding_scheduler(self):
+        draft = SimpleNamespace(id="draft", runtime="devin", devin_session_id=None)
+        self.scope["sessions"][draft.id] = draft
+        self.devin_state["active"] = False
+        await self.control(draft, "devin:keepalive_status", {"sessionId": draft.id})
+        status = self.ws.send_json.await_args.args[0]
+        self.assertTrue(status["canToggle"])
+        self.assertFalse(status["enabled"])
+        await self.control(draft, "devin:keepalive_toggle", {**status, "enabled": True})
+        self.assertTrue(self.devin_state["keepalive_enabled"])
+        self.assertFalse(self.devin_state["active"])
+        self.assertEqual(self.devin_state["gateway_session_id"], self.devin.id)
+
+    async def test_devin_toggle_survives_rebinding_but_rejects_stale_switch_state(self):
+        another = SimpleNamespace(id="another", runtime="devin", devin_session_id="acp-other")
+        self.scope["sessions"][another.id] = another
+        other_ws = SimpleNamespace(send_json=AsyncMock())
+        self.scope["_frontend_ws_sessions"] = {1: (other_ws, another.id)}
+        pending = self.request(self.devin, True)
+        self.scope["_bind_devin_scheduler"](another)
+        await self.control(self.devin, "devin:keepalive_toggle", pending)
+        self.assertTrue(self.devin_state["keepalive_enabled"])
+        other_status = other_ws.send_json.await_args.args[0]
+        self.assertEqual(other_status["sessionId"], another.id)
+        self.assertTrue(other_status["enabled"])
+        await self.control(self.devin, "devin:keepalive_toggle", {**pending, "enabled": False})
+        self.assertTrue(self.devin_state["keepalive_enabled"])
+        stale_session = self.request(another, False)
+        await self.control(self.devin, "devin:keepalive_toggle", stale_session)
+        self.assertTrue(self.devin_state["keepalive_enabled"])
+
+    async def test_devin_model_selection_can_toggle_before_creating_a_session(self):
+        data = {"enabled": True, "sessionId": None, "revision": 0}
+        await self.control(None, "devin:keepalive_toggle", data, "openrouter")
+        self.assertFalse(self.devin_state["keepalive_enabled"])
+        await self.control(None, "devin:keepalive_toggle", data, "devin")
+        self.assertTrue(self.devin_state["keepalive_enabled"])
+
+    async def test_devin_off_cancels_running_keepalive_only(self):
         self.devin_state["keepalive_enabled"] = True
-        self.scope["_devin_background_job"] = "keepalive"
+        self.scope["_devin_background_job"] = "desire"
         self.scope["_devin_background_session_id"] = "another-acp-session"
         await self.control(self.devin, "devin:keepalive_toggle", self.request(self.devin, False))
         self.scope["_devin_client"].cancel.assert_not_called()
         self.devin_state["keepalive_enabled"] = True
-        self.scope["_devin_background_session_id"] = self.devin.devin_session_id
+        self.scope["_devin_background_job"] = "keepalive"
         await self.control(self.devin, "devin:keepalive_toggle", self.request(self.devin, False))
-        self.scope["_devin_client"].cancel.assert_awaited_once_with(self.devin.devin_session_id)
+        self.scope["_devin_client"].cancel.assert_awaited_once_with("another-acp-session")
 
     async def start_openrouter_request(self):
         started = asyncio.Event()

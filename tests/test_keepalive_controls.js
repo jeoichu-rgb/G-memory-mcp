@@ -47,8 +47,10 @@ vm.runInContext(source, context);
 function run(code) { vm.runInContext(code, context); }
 function status(runtime, sessionId, enabled, revision = 1) {
   return {
-    runtime, sessionId, enabled, revision, bound: true,
-    backendSessionId: runtime + '-backend', bindingId: runtime + '-binding',
+    runtime, sessionId, enabled, revision,
+    ...(runtime === 'devin' ? {canToggle: true} : {
+      bound: true, backendSessionId: runtime + '-backend', bindingId: runtime + '-binding',
+    }),
     requestId: context.keepaliveRequestId,
   };
 }
@@ -81,9 +83,11 @@ context.applyKeepaliveStatus({...orStatus, requestId: context.keepaliveRequestId
 assert.equal(button.disabled, true);
 context.applyKeepaliveStatus(status('devin', 'd-chat', false));
 assert.equal(button.textContent, 'KAL 关');
+assert.equal(button.disabled, false);
 run('toggleDevinKeepalive()');
 assert.equal(sent.at(-1).event, 'devin:keepalive_toggle');
-assert.equal(sent.at(-1).backendSessionId, 'devin-backend');
+assert.equal(sent.at(-1).backendSessionId, undefined);
+assert.equal(sent.at(-1).bindingId, undefined);
 assert.equal(sent.at(-1).enabled, true);
 
 run('refreshKeepaliveControl()');
@@ -94,7 +98,7 @@ assert.equal(button.disabled, true);
 context.applyKeepaliveStatus(status('devin', 'd-chat', false, 3));
 context.applyKeepaliveStatus({...status('devin', 'd-chat', true, 2), requestId: undefined});
 assert.equal(button.textContent, 'KAL 关');
-context.applyKeepaliveStatus({...status('devin', 'd-chat', false, 3), bound: false});
+context.applyKeepaliveStatus({...status('devin', 'd-chat', false, 3), canToggle: false});
 assert.equal(button.disabled, true);
 
 sent.length = 0;
@@ -106,6 +110,17 @@ run("setActiveModel('devin:claude-opus-4-6-thinking')");
 assert.equal(sent.at(-1).event, 'devin:keepalive_status');
 run("setActiveModel('claude-sonnet-4-6')");
 assert.equal(button.hidden, true);
+
+run('currentSessionId = null');
+run("setActiveModel('devin:claude-opus-4-6-thinking')");
+assert.equal(sent.at(-1).event, 'devin:keepalive_status');
+assert.equal(sent.at(-1).sessionId, null);
+context.applyKeepaliveStatus(status('devin', null, false));
+assert.equal(button.disabled, false);
+run('toggleDevinKeepalive()');
+assert.equal(sent.at(-1).event, 'devin:keepalive_toggle');
+assert.equal(sent.at(-1).sessionId, null);
+assert.equal(sent.at(-1).enabled, true);
 
 assert.equal((html.match(/id="devinKalButton"/g) || []).length, 1);
 assert.ok(html.includes('onclick="toggleDevinKeepalive()" hidden disabled>KAL</button>'));
