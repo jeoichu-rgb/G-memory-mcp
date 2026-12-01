@@ -1362,12 +1362,12 @@ function isDevinModel(model) {
   return String(model || '').startsWith(DEVIN_MODEL_PREFIX);
 }
 
-function setActiveModel(model, showKeepaliveControls = isDevinModel(model) || isOpenRouterModel(model)) {
+function setActiveModel(model, showKeepaliveControls = isDevinModel(model) || isOpenRouterModel(model), keepaliveStatus = null) {
   if (!model) return;
   const select = document.getElementById('modelSelect');
   const devin = isDevinModel(model);
   select.value = model;
-  refreshKeepaliveControl(showKeepaliveControls);
+  refreshKeepaliveControl(showKeepaliveControls, keepaliveStatus);
   contextTotal = isOpenRouterModel(model)
     ? OPENROUTER_CONTEXT_TOKENS
     : (devin ? DEVIN_CONTEXT_TOKENS : SUBSCRIPTION_CONTEXT_TOKENS);
@@ -1474,6 +1474,11 @@ function handleWSMessage(data) {
     case 'session:forge_result':
       if (data.ok) {
         currentSessionId = data.sessionId;
+        if (data.model) {
+          setActiveModel(data.model, undefined, data.keepaliveStatus);
+        } else {
+          refreshKeepaliveControl();
+        }
         localStorage.setItem('last-session-id', data.sessionId);
         clearMessages();
         renderSessions();
@@ -1481,7 +1486,6 @@ function handleWSMessage(data) {
         const fs = document.getElementById('forgeStatus');
         if (fs) { fs.textContent = data.verified ? '✓ 已验证' : '✓'; setTimeout(() => fs.textContent = '', 2000); }
         closeMcpPanel();
-        refreshKeepaliveControl();
       } else {
         // 验证失败：还停在原 session，随时可以重试
         const fs = document.getElementById('forgeStatus');
@@ -3565,7 +3569,7 @@ function selectedKeepaliveRuntime() {
   return null;
 }
 
-function refreshKeepaliveControl(showControls = true) {
+function refreshKeepaliveControl(showControls = true, status = null) {
   const runtime = selectedKeepaliveRuntime();
   const button = document.getElementById('devinKalButton');
   resetDevinKeepaliveControl();
@@ -3573,7 +3577,11 @@ function refreshKeepaliveControl(showControls = true) {
   const requestId = ++keepaliveRequestId;
   if (button.hidden || (!currentSessionId && runtime !== 'devin')
       || !ws || ws.readyState !== WebSocket.OPEN) return;
-  wsSend(runtime + ':keepalive_status', { sessionId: currentSessionId, requestId });
+  if (status?.runtime === runtime && status.sessionId === currentSessionId) {
+    applyKeepaliveStatus(status);
+  } else {
+    wsSend(runtime + ':keepalive_status', { sessionId: currentSessionId, requestId });
+  }
 }
 
 function applyKeepaliveStatus(data) {

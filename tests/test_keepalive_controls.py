@@ -8,11 +8,14 @@ import json
 import logging
 import tempfile
 import unittest
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from openrouter_cache import sticky_session_id
+from runtime_policy import forge_route
 
 
 GATEWAY_PATH = Path(__file__).resolve().parents[1] / "cc_ws_gateway.py"
@@ -27,11 +30,18 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
             "_handle_keepalive_control",
             "_set_openrouter_keepalive_enabled", "_set_devin_keepalive_enabled",
             "_bind_api_scheduler", "_bind_devin_scheduler", "run_api_cache_keepalive",
+            "_suspend_api_scheduler", "_suspend_devin_scheduler", "_bind_runtime_scheduler",
+            "_adopt_background_session_after_forge", "_record_devin_request_success",
+            "_register_frontend_ws", "_bind_frontend_ws", "_unregister_frontend_ws",
+            "websocket_endpoint",
         }
         tree = ast.parse(GATEWAY_PATH.read_text(encoding="utf-8"))
         nodes = [node for node in tree.body
                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and node.name in names]
+        for node in nodes:
+            if node.name == "websocket_endpoint":
+                node.decorator_list.clear()
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "state.json"
@@ -129,6 +139,127 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         self.scope["_bind_api_scheduler"](child, real_user=True)
         self.assertFalse(self.api_state["keepalive_enabled"])
 
+    async def test_forge_reply_can_immediately_toggle_its_new_session(self):
+        class FakeDisconnect(Exception):
+            pass
+
+        class FakeSession(SimpleNamespace):
+            def to_dict(self):
+                return {"id": self.id}
+
+        for parent, other in ((self.devin, self.api), (self.api, self.devin)):
+            with self.subTest(runtime=parent.runtime):
+                self.api_state["keepalive_enabled"] = True
+                self.devin_state["keepalive_enabled"] = False
+                parent.model = parent.runtime + ":model"
+                parent.effort = "medium"
+                parent.transcript_runtime = parent.runtime
+                parent.first_msg_seen = True
+                parent.api_adaptive_thinking = False
+                parent.last_active = other.last_active = datetime.now(timezone.utc)
+                parent.to_dict = lambda session=parent: {"id": session.id}
+                other.to_dict = lambda session=other: {"id": session.id}
+                self.scope["_bind_runtime_scheduler"](parent)
+                previous = self.request(parent, enabled=False)
+                old_enabled = parent is self.api
+                child = FakeSession(
+                    id="devin-child", runtime="devin", devin_session_id="acp-new",
+                    model=parent.model, effort=parent.effort, inherited_from=parent.id,
+                    last_active=parent.last_active,
+                )
+
+                async def forge_devin(_):
+                    self.scope["sessions"][child.id] = child
+                    return {"ok": True, "session": child, "verified": True}
+
+                self.scope.update({
+                    "Session": lambda sid: FakeSession(id=sid, last_active=parent.last_active),
+                    "WebSocketDisconnect": FakeDisconnect,
+                    "DevinModelUnavailable": RuntimeError,
+                    "uuid": uuid, "datetime": datetime, "SGT": timezone.utc,
+                    "pomo_state": {}, "_coread_slots": {}, "FORGE_RETAIN_TOKENS": 15000,
+                    "_load_last_model": lambda: parent.model,
+                    "_runtime_for_model": lambda model: model.split(":", 1)[0],
+                    "_cancel_devin_background_for_user": AsyncMock(),
+                    "_forge_devin_session": forge_devin,
+                    "forge_route": forge_route,
+                    "_set_active_runtime": Mock(), "_active_runtime": parent.runtime,
+                    "tmux_is_running": AsyncMock(return_value=False),
+                    "forge_session": Mock(return_value={
+                        "new_id": "draft", "events": 1, "tokens": 1, "time_range": "",
+                    }),
+                    "get_context_items_for_injection": Mock(return_value=[]),
+                    "verify_forged_session": AsyncMock(return_value={"ok": True, "real_id": "cc-new"}),
+                    "merge_pending_core_at_boundary": AsyncMock(return_value={}),
+                    "_archive_diary_segments": AsyncMock(return_value={"ok": True}),
+                    "_set_dashboard_session": Mock(), "_set_tmux_cc_id": Mock(),
+                    "save_session_meta": Mock(), "save_last_good": Mock(),
+                })
+                replies = []
+                turn = iter(range(5))
+
+                async def receive():
+                    step = next(turn)
+                    if step == 0:
+                        return json.dumps({"event": "session:forge", "sessionId": parent.id})
+                    result = next(reply for reply in replies if reply["event"] == "session:forge_result")
+                    event = parent.runtime + ":keepalive_toggle"
+                    if step == 1:
+                        return json.dumps({**previous, "event": event, "enabled": not old_enabled})
+                    if step == 2:
+                        return json.dumps({
+                            **result["keepaliveStatus"], "event": event,
+                            "enabled": not old_enabled, "requestId": 2,
+                        })
+                    if step == 3:
+                        saved = self.scope["load_peb_state"]()
+                        self.assertEqual(
+                            (saved["api_scheduler"]["keepalive_enabled"],
+                             saved["devin_scheduler"]["keepalive_enabled"]),
+                            (False, False) if parent is self.api else (True, True),
+                        )
+                        return json.dumps({
+                            **replies[-1], "event": event,
+                            "enabled": old_enabled, "requestId": 3,
+                        })
+                    raise FakeDisconnect()
+
+                socket = SimpleNamespace(
+                    accept=AsyncMock(), receive_text=receive,
+                    send_json=AsyncMock(side_effect=lambda reply: replies.append(reply)),
+                )
+                await self.scope["websocket_endpoint"](socket)
+                result = next(reply for reply in replies if reply["event"] == "session:forge_result")
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    len([reply for reply in replies if reply["event"] == "session:forge_result"]), 1
+                )
+                self.assertTrue(any(reply["event"] == "session:list" for reply in replies))
+                self.assertEqual(result["model"], parent.model)
+                status = result["keepaliveStatus"]
+                self.assertEqual(status["sessionId"], result["sessionId"])
+                self.assertEqual(status["runtime"], parent.runtime)
+                self.assertTrue(status["bound"])
+                self.assertIs(status["enabled"], old_enabled)
+                if parent is self.api:
+                    self.assertEqual(status["backendSessionId"], "cc-new")
+                    self.assertEqual(status["bindingId"], previous["bindingId"])
+                else:
+                    self.assertTrue(status["canToggle"])
+                    self.assertEqual(self.devin_state["backend_session_id"], "acp-new")
+                    self.assertEqual(self.devin_state["last_request_at"], 5000.0)
+                updates = [reply for reply in replies if reply["event"] == status["event"]]
+                self.assertEqual(len(updates), 3)
+                self.assertIs(updates[0]["enabled"], old_enabled)
+                self.assertIs(updates[1]["enabled"], not old_enabled)
+                self.assertEqual(updates[1]["requestId"], 2)
+                self.assertIs(updates[2]["enabled"], old_enabled)
+                self.assertEqual(updates[2]["requestId"], 3)
+                saved = self.scope["load_peb_state"]()
+                self.assertTrue(saved["api_scheduler"]["keepalive_enabled"])
+                self.assertFalse(saved["devin_scheduler"]["keepalive_enabled"])
+                del self.scope["sessions"][result["sessionId"]]
+
     async def test_stale_toggle_after_another_tab_is_rejected_and_only_same_chat_notified(self):
         same = SimpleNamespace(send_json=AsyncMock())
         other = SimpleNamespace(send_json=AsyncMock())
@@ -167,6 +298,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         await self.control(draft, "devin:keepalive_status", {"sessionId": draft.id})
         status = self.ws.send_json.await_args.args[0]
         self.assertTrue(status["canToggle"])
+        self.assertTrue(status["bound"])  # Still understood by open pre-upgrade tabs.
         self.assertFalse(status["enabled"])
         await self.control(draft, "devin:keepalive_toggle", {**status, "enabled": True})
         self.assertTrue(self.devin_state["keepalive_enabled"])

@@ -7063,7 +7063,9 @@ def _keepalive_status(session: Session | None, runtime: str) -> dict:
     }
 
 
-def _devin_keepalive_status(session: Session | None, pending_runtime: str | None) -> dict:
+def _devin_keepalive_status(
+    session: Session | None, pending_runtime: str | None = None,
+) -> dict:
     """Report the Devin switch independently of the current scheduler binding."""
     state = _devin_scheduler_state()
     can_toggle = (
@@ -7075,6 +7077,8 @@ def _devin_keepalive_status(session: Session | None, pending_runtime: str | None
         "runtime": DEVIN_RUNTIME,
         "sessionId": session.id if session else None,
         "canToggle": can_toggle,
+        # Open tabs from before canToggle use bound to enable the button.
+        "bound": can_toggle,
         "enabled": state["keepalive_enabled"],
         "revision": state["keepalive_switch_revision"],
     }
@@ -7145,7 +7149,9 @@ async def _handle_keepalive_control(
             await _set_devin_keepalive_enabled(data["enabled"])
             status = _devin_keepalive_status(session, pending_runtime)
             updates = (
-                client.send_json({**status, "sessionId": sid, "canToggle": True})
+                client.send_json({
+                    **status, "sessionId": sid, "canToggle": True, "bound": True,
+                })
                 for client, sid in list(_frontend_ws_sessions.values())
                 if client is not ws and (
                     sid is None or getattr(sessions.get(sid), "runtime", None) == DEVIN_RUNTIME
@@ -7807,8 +7813,10 @@ async def websocket_endpoint(ws: WebSocket):
                         await ws.send_json({
                             "event": "session:forge_result",
                             "ok": True,
-                            "sessionId": current_session.id,
                             **result,
+                            "sessionId": current_session.id,
+                            "model": current_session.model,
+                            "keepaliveStatus": _devin_keepalive_status(current_session),
                         })
                         sorted_sessions = sorted(
                             sessions.values(),
@@ -7957,12 +7965,19 @@ async def websocket_endpoint(ws: WebSocket):
                     _bind_frontend_ws(ws, sid)
                     _set_dashboard_session(session)
                     _adopt_background_session_after_forge(session)
+                    pending_model = session.model
+                    pending_effort = session.effort
                     save_session_meta(session)
                     _set_tmux_cc_id(verdict["real_id"])
                     save_last_good(sid, verdict["real_id"])
                     await ws.send_json({
                         "event": "session:forge_result", "ok": True,
                         "sessionId": sid,
+                        "model": session.model,
+                        "keepaliveStatus": (
+                            _keepalive_status(session, OPENROUTER_RUNTIME)
+                            if session.runtime == OPENROUTER_RUNTIME else None
+                        ),
                         "events": result["events"],
                         "tokens": result["tokens"],
                         "time_range": result["time_range"],

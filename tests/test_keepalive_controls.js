@@ -12,7 +12,7 @@ const names = [
   'isOpenRouterModel', 'isDevinModel', 'setActiveModel',
   'selectedKeepaliveRuntime', 'resetDevinKeepaliveControl',
   'refreshKeepaliveControl', 'applyKeepaliveStatus', 'toggleDevinKeepalive',
-  'switchSession', 'switchModel',
+  'switchSession', 'switchModel', 'handleWSMessage',
 ];
 const source = names.map(name => {
   const match = html.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n}'));
@@ -33,15 +33,17 @@ const context = vm.createContext({
   SUBSCRIPTION_CONTEXT_TOKENS: 200000,
   ws: {readyState: 1}, WebSocket: {OPEN: 1},
   wsSend: (event, payload) => sent.push({event, ...payload}),
-  document: {getElementById: id => id === 'modelSelect' ? modelSelect : button},
+  document: {getElementById: id => ({
+    modelSelect, devinKalButton: button, app: {classList: {add() {}}},
+  })[id]},
   localStorage: {setItem() {}}, clearMessages() {}, renderSessions() {},
-  renderContextBar() {},
+  renderContextBar() {}, closeMcpPanel() {}, showError() {},
+  setTimeout() {},
   sessions: [
     {id: 'or-chat', runtime: 'openrouter', model: modelSelect.value},
     {id: 'd-chat', runtime: 'devin', model: 'devin:claude-opus-4-6-thinking'},
   ],
 });
-button.classList = {add() {}};
 vm.runInContext(source, context);
 
 function run(code) { vm.runInContext(code, context); }
@@ -121,6 +123,48 @@ run('toggleDevinKeepalive()');
 assert.equal(sent.at(-1).event, 'devin:keepalive_toggle');
 assert.equal(sent.at(-1).sessionId, null);
 assert.equal(sent.at(-1).enabled, true);
+
+for (const route of ['devin', 'openrouter']) {
+  const model = context.sessions.find(session => session.runtime === route).model;
+  const parentId = route + '-parent';
+  const childId = route + '-forged';
+  context.currentSessionId = parentId;
+  context.setActiveModel(model);
+  const parentStatus = status(route, parentId, true);
+  context.applyKeepaliveStatus(parentStatus);
+
+  context.handleWSMessage({event: 'session:forge_result', ok: false});
+  assert.equal(context.currentSessionId, parentId);
+  assert.equal(button.textContent, 'KAL 开');
+
+  // The dropdown can be stale when the Forge result arrives.
+  modelSelect.value = context.sessions.find(session => session.runtime !== route).model;
+  const childStatus = {
+    ...status(route, childId, false), requestId: undefined,
+    ...(route === 'openrouter' ? {backendSessionId: 'forged-cc'} : {bound: true}),
+  };
+  sent.length = 0;
+  context.handleWSMessage({
+    event: 'session:forge_result', ok: true,
+    sessionId: childId, model, keepaliveStatus: childStatus,
+  });
+  assert.equal(sent.length, 0);
+  assert.equal(modelSelect.value, model);
+  assert.equal(button.textContent, 'KAL 关');
+  assert.equal(button.disabled, false);
+  context.handleWSMessage({...parentStatus, event: route + ':keepalive_status'});
+  assert.equal(button.textContent, 'KAL 关');
+  run('toggleDevinKeepalive()');
+  assert.equal(sent.at(-1).event, route + ':keepalive_toggle');
+  assert.equal(sent.at(-1).sessionId, childId);
+  assert.equal(sent.at(-1).enabled, true);
+  if (route === 'openrouter') assert.equal(sent.at(-1).backendSessionId, 'forged-cc');
+
+  // A gateway without status in the Forge reply still answers a fresh query.
+  context.handleWSMessage({event: 'session:forge_result', ok: true, sessionId: 'legacy-child'});
+  assert.equal(sent.at(-1).event, route + ':keepalive_status');
+  assert.equal(sent.at(-1).sessionId, 'legacy-child');
+}
 
 assert.equal((html.match(/id="devinKalButton"/g) || []).length, 1);
 assert.ok(html.includes('onclick="toggleDevinKeepalive()" hidden disabled>KAL</button>'));
