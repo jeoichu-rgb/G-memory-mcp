@@ -3593,7 +3593,7 @@ function applyKeepaliveStatus(data) {
   const enabled = data.enabled === true;
   button.setAttribute('aria-pressed', String(enabled));
   button.textContent = enabled ? 'KAL 开' : 'KAL 关';
-  button.disabled = !(data.canToggle ?? data.bound);
+  button.disabled = data.canToggle !== true;
   const routeLabel = data.runtime === 'devin' ? 'Devin' : 'OpenRouter';
   button.setAttribute('aria-label', routeLabel + ' 缓存保活');
   button.title = enabled && data.waitingForSnapshot

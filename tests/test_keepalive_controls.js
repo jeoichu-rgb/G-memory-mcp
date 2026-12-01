@@ -49,10 +49,10 @@ vm.runInContext(source, context);
 function run(code) { vm.runInContext(code, context); }
 function status(runtime, sessionId, enabled, revision = 1) {
   return {
-    runtime, sessionId, enabled, revision,
-    ...(runtime === 'devin' ? {canToggle: true} : {
-      bound: true, backendSessionId: runtime + '-backend', bindingId: runtime + '-binding',
-    }),
+    runtime, sessionId, enabled, revision, canToggle: true,
+    ...(runtime === 'openrouter' ? {
+      backendSessionId: runtime + '-backend', bindingId: runtime + '-binding',
+    } : {}),
     requestId: context.keepaliveRequestId,
   };
 }
@@ -64,6 +64,8 @@ assert.equal(sent.at(-1).event, 'openrouter:keepalive_status');
 const orStatus = status('openrouter', 'or-chat', true);
 context.applyKeepaliveStatus(status('devin', 'or-chat', false));
 context.applyKeepaliveStatus({...orStatus, sessionId: 'old-chat'});
+assert.equal(button.disabled, true);
+context.applyKeepaliveStatus({...orStatus, canToggle: undefined, bound: true});
 assert.equal(button.disabled, true);
 context.applyKeepaliveStatus(orStatus);
 assert.equal(button.textContent, 'KAL 开');
@@ -141,7 +143,7 @@ for (const route of ['devin', 'openrouter']) {
   modelSelect.value = context.sessions.find(session => session.runtime !== route).model;
   const childStatus = {
     ...status(route, childId, false), requestId: undefined,
-    ...(route === 'openrouter' ? {backendSessionId: 'forged-cc'} : {bound: true}),
+    ...(route === 'openrouter' ? {backendSessionId: 'forged-cc'} : {}),
   };
   sent.length = 0;
   context.handleWSMessage({

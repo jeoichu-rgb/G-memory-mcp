@@ -26,7 +26,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         names = {
             "_api_scheduler_state", "_devin_scheduler_state", "load_peb_state",
             "save_peb_state", "_session_is_registered", "_session_backend_id",
-            "_logical_session_root", "_keepalive_status", "_devin_keepalive_status",
+            "_logical_session_root", "_keepalive_binding", "_devin_keepalive_status",
             "_openrouter_keepalive_status", "_api_keepalive_snapshot",
             "_bind_background_session", "_active_devin_scheduler_session",
             "run_devin_scheduler_if_due", "run_devin_background_oneshot",
@@ -253,7 +253,8 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                 status = result["keepaliveStatus"]
                 self.assertEqual(status["sessionId"], result["sessionId"])
                 self.assertEqual(status["runtime"], parent.runtime)
-                self.assertTrue(status["bound"])
+                self.assertTrue(status["canToggle"])
+                self.assertNotIn("bound", status)
                 self.assertIs(status["enabled"], old_enabled)
                 if parent is self.api:
                     self.assertEqual(status["backendSessionId"], "cc-new")
@@ -262,7 +263,6 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.api_state["last_api_request_at"], 5000.0)
                     self.assertNotIn((parent.id, True), self.scope["_api_keepalive_snapshots"])
                 else:
-                    self.assertTrue(status["canToggle"])
                     self.assertEqual(self.devin_state["backend_session_id"], "acp-new")
                     self.assertEqual(self.devin_state["last_request_at"], 5000.0)
                 updates = [reply for reply in replies if reply["event"] == status["event"]]
@@ -315,7 +315,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         await self.control(draft, "devin:keepalive_status", {"sessionId": draft.id})
         status = self.ws.send_json.await_args.args[0]
         self.assertTrue(status["canToggle"])
-        self.assertTrue(status["bound"])  # Still understood by open pre-upgrade tabs.
+        self.assertNotIn("bound", status)
         self.assertFalse(status["enabled"])
         await self.control(draft, "devin:keepalive_toggle", {**status, "enabled": True})
         self.assertTrue(self.devin_state["keepalive_enabled"])
