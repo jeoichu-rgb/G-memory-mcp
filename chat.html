@@ -2369,8 +2369,8 @@ function newSession() {
 
 function forgeSession(routeGuard = false) {
   if (!currentSessionId) return;
-  if (sessions.find(s => s.id === currentSessionId)?.runtime === 'devin') {
-    flushDevinContextEdits();
+  if (['devin', 'openrouter'].includes(sessions.find(s => s.id === currentSessionId)?.runtime)) {
+    flushContextEdits();
   }
   const fs = document.getElementById('forgeStatus');
   if (fs) fs.textContent = '正在写总日记并 Forge…';
@@ -3380,11 +3380,11 @@ function renderContextItems(items) {
 }
 
 function deleteContext(id) {
-  if (sessions.find(s => s.id === currentSessionId)?.runtime === 'devin') {
+  if (['devin', 'openrouter'].includes(sessions.find(s => s.id === currentSessionId)?.runtime)) {
     clearTimeout(_ctxTimers[id]);
     delete _ctxTimers[id];
     delete _ctxPending[id];
-    flushDevinContextEdits();
+    flushContextEdits();
   }
   wsSend('context:delete', { id });
 }
@@ -3392,7 +3392,7 @@ function deleteContext(id) {
 const _ctxTimers = {};
 const _ctxPending = {};
 
-function flushDevinContextEdits() {
+function flushContextEdits() {
   for (const [id, el] of Object.entries(_ctxPending)) {
     clearTimeout(_ctxTimers[id]);
     delete _ctxTimers[id];
@@ -3403,7 +3403,7 @@ function flushDevinContextEdits() {
 
 function debounceSaveCtx(el, id) {
   clearTimeout(_ctxTimers[id]);
-  if (sessions.find(s => s.id === currentSessionId)?.runtime === 'devin') {
+  if (['devin', 'openrouter'].includes(sessions.find(s => s.id === currentSessionId)?.runtime)) {
     _ctxPending[id] = el;
   }
   const dateEl = el.closest('.ctx-item').querySelector('.ctx-item-date');

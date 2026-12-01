@@ -39,10 +39,13 @@ import hmac
 from dataclasses import replace
 
 from openrouter_cache import (
+    DIARY_CONTEXT_BLOCK_PREFIX,
+    DIARY_CONTEXT_HEADER,
     OpenRouterCacheConfig,
     apply_adaptive_thinking,
     apply_output_token_cap,
     build_keepalive_payload,
+    inherited_context_end,
     merge_custom_headers,
     prepare_openrouter_payload,
     sticky_session_id,
@@ -2272,6 +2275,20 @@ def _diary_context_prefix(segments: list[dict]) -> str:
     )
 
 
+def _diary_context_blocks(segments: list[dict]) -> list[dict]:
+    """Render current saved diary entries as separate API text blocks."""
+    blocks = [
+        {"type": "text", "text": (
+            f"{DIARY_CONTEXT_BLOCK_PREFIX}{int(item['start_house'])}"
+            f"-#{int(item['end_house'])}]\n{item['content'].strip()}"
+        )}
+        for item in segments if item.get("content", "").strip()
+    ]
+    if not blocks:
+        return []
+    return [{"type": "text", "text": DIARY_CONTEXT_HEADER}] + blocks
+
+
 def _compose_diary_from_segments(segments: list[dict]) -> str:
     blocks = []
     for item in sorted(segments, key=lambda x: int(x.get("start_house", 0))):
@@ -2645,9 +2662,14 @@ async def fetch_unique_intimate_memory() -> tuple[str, str]:
     return text, date
 
 
-def get_context_items_for_injection() -> list[dict]:
-    """Get context items with the latest date for new session injection."""
+def get_context_items_for_injection(
+    runtime: str = SUBSCRIPTION_RUNTIME,
+) -> list[dict]:
+    """Use the current panel for OpenRouter and latest-date items otherwise."""
     store = load_context_store()
+    if runtime == OPENROUTER_RUNTIME:
+        return [item for item in store.get("items", [])
+                if item.get("content", "").strip()]
     # Completed diary segments have already been materialized into the diary
     # file fetched just above; injecting them again would duplicate context.
     items = [item for item in store.get("items", [])
@@ -2660,15 +2682,16 @@ def get_context_items_for_injection() -> list[dict]:
     return [item for item in items if item.get("date", "") == latest_date]
 
 
-async def build_injection() -> str:
+async def build_injection(runtime: str = SUBSCRIPTION_RUNTIME) -> str:
     """Build context injection prefix for new sessions."""
     parts = []
 
-    diary, label = await fetch_diary_for_injection()
-    if diary:
-        parts.append(f"📖 这是你{label}写的日记：\n{diary}")
+    if runtime != OPENROUTER_RUNTIME:
+        diary, label = await fetch_diary_for_injection()
+        if diary:
+            parts.append(f"📖 这是你{label}写的日记：\n{diary}")
 
-    ctx_items = get_context_items_for_injection()
+    ctx_items = get_context_items_for_injection(runtime)
     if ctx_items:
         ctx_text = "\n".join(f"• {item['content']}" for item in ctx_items)
         parts.append(f"📋 这是你们上次聊到的话题（上下文摘要）：\n{ctx_text}")
@@ -2818,6 +2841,38 @@ def _has_tool_round(seq: list) -> bool:
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in ids:
                     return True
     return False
+
+
+def _inherited_events_for_diary(events: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split off the unchanged inherited prefix before cleaning current turns."""
+    end = inherited_context_end([ev.get("message", {}) for ev in events])
+    if end >= 0:
+        return events[:end + 1], events[end + 1:]
+
+    # A fresh session has no Forge verifier. Preserve only its restored
+    # context block, excluding the real first message after that block.
+    for index, ev in enumerate(events):
+        if not _is_plain_user(ev):
+            continue
+        content = ev["message"].get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        if not isinstance(blocks, list):
+            continue
+        for block_index, block in enumerate(blocks):
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            match = _AUTO_INJECT_RE.search(block.get("text", ""))
+            if not match:
+                continue
+            prefix = copy.deepcopy(ev)
+            inherited_blocks = copy.deepcopy(blocks[:block_index + 1])
+            inherited_blocks[-1]["text"] = block["text"][:match.end()].rstrip()
+            prefix["message"]["content"] = (
+                inherited_blocks[-1]["text"] if isinstance(content, str)
+                else inherited_blocks
+            )
+            return events[:index] + [prefix], events[index:]
+    return [], events
 
 
 # Background oneshot rounds — the giant prompt and the tool traffic are
@@ -3057,7 +3112,8 @@ def forge_session(old_cc_session_id: str,
                   target_model: str = None,
                   inherited_diary: str = "",
                   drop_through_house: int | None = None,
-                  diary_prefix: str = "") -> dict:
+                  diary_prefix: str = "",
+                  diary_blocks: list[dict] | None = None) -> dict:
     """Trim the transcript tail into a NEW session JSONL that CC CLI can --resume.
 
     Recipe (manually verified 2026-07-08): new session id, sessionId aligned
@@ -3109,6 +3165,10 @@ def forge_session(old_cc_session_id: str,
                 and not ev.get("isSidechain", False)]
     if not keepable:
         return {"error": "no user/assistant events"}
+
+    inherited_events = []
+    if diary_blocks is not None:
+        inherited_events, keepable = _inherited_events_for_diary(keepable)
 
     # Capture the first real Jeoi event after the completed diary range before
     # forge strips gateway time tags.  Object identity survives the cleaning
@@ -3457,6 +3517,19 @@ def forge_session(old_cc_session_id: str,
         retained.insert(0, diary_event)
         token_count += _estimate_tokens(json.dumps(diary_event, ensure_ascii=False))
 
+    if diary_blocks is not None:
+        diary_event = copy.deepcopy(retained[0])
+        diary_event["uuid"] = str(uuid.uuid4())
+        diary_event.pop("toolUseResult", None)
+        diary_event["message"] = {
+            "role": "user", "content": copy.deepcopy(diary_blocks),
+        }
+        retained = inherited_events + [diary_event] + retained
+        token_count += sum(
+            _estimate_tokens(json.dumps(ev, ensure_ascii=False))
+            for ev in inherited_events + [diary_event]
+        )
+
     # Time range from retained events
     ts_first = _extract_ts(retained[0])
     ts_last = _extract_ts(retained[-1])
@@ -3589,8 +3662,10 @@ async def _compact_cc_with_diary(session: "Session", end_house: int) -> dict:
         session.id, include_archived=True)
     segments = [item for item in segments
                 if int(item.get("end_house", 0)) <= end_house]
-    prefix = _diary_context_prefix(segments)
-    if not prefix:
+    is_openrouter = session.runtime == OPENROUTER_RUNTIME
+    blocks = _diary_context_blocks(segments) if is_openrouter else None
+    prefix = "" if is_openrouter else _diary_context_prefix(segments)
+    if not blocks and not prefix:
         return {"error": "没有可替代原文的日记素材"}
     if await tmux_is_running():
         await tmux_stop()
@@ -3599,6 +3674,7 @@ async def _compact_cc_with_diary(session: "Session", end_house: int) -> dict:
         cc_id,
         drop_through_house=end_house,
         diary_prefix=prefix,
+        diary_blocks=blocks,
     )
     adopted = _adopt_forged_transcript_in_place(cc_id, result)
     if "error" not in adopted:
@@ -7644,10 +7720,18 @@ async def websocket_endpoint(ws: WebSocket):
                     if await tmux_is_running():
                         await tmux_stop()
                         await asyncio.sleep(1)
+                    inherited_diary = ""
+                    if src_session.runtime == OPENROUTER_RUNTIME:
+                        inherited_diary = "\n\n".join(
+                            item["content"]
+                            for item in get_context_items_for_injection(
+                                OPENROUTER_RUNTIME)
+                        )
                     result = forge_session(
                         old_cc_id,
                         retain_tokens=FORGE_RETAIN_TOKENS,
                         target_model=src_route["model"] if route_guard else None,
+                        inherited_diary=inherited_diary,
                     )
                     if "error" in result:
                         await ws.send_json({"event": "session:forge_result",
@@ -7881,7 +7965,7 @@ async def websocket_endpoint(ws: WebSocket):
                     current_session.first_msg_seen = True
                     save_session_meta(current_session)
                     if memory_on:
-                        injection = await build_injection()
+                        injection = await build_injection(current_session.runtime)
                         if injection:
                             cli_message = injection + "\n\n" + time_tag + "\n" + message
                             log.info(f"Injected context for new session {current_session.id}")

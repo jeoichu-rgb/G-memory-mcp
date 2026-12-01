@@ -2,10 +2,12 @@ import os
 import unittest
 
 from openrouter_cache import (
+    DIARY_CONTEXT_HEADER,
     OpenRouterCacheConfig,
     apply_adaptive_thinking,
     apply_output_token_cap,
     build_keepalive_payload,
+    inherited_context_end,
     merge_custom_headers,
     prepare_openrouter_payload,
     sticky_session_id,
@@ -294,6 +296,66 @@ class OpenRouterCacheTests(unittest.TestCase):
         self.assertEqual(
             payload["output_config"]["format"], {"type": "text"}
         )
+
+    def test_diary_layer_is_cached_separately_from_background_and_body(self):
+        payload = {
+            "system": "persona",
+            "messages": [
+                {"role": "user", "content": "previous window background"},
+                {"role": "assistant", "content": "inherited reply"},
+                {"role": "user", "content": "[forge-verify] current"},
+                {"role": "assistant", "content": "OK"},
+                {"role": "user", "content": [
+                    {"type": "text", "text": DIARY_CONTEXT_HEADER},
+                    {"type": "text", "text": "[diary-context:#1-#40]\nfirst diary"},
+                    {"type": "text", "text": "[diary-context:#41-#80]\nsecond diary"},
+                ]},
+                {"role": "user", "content": "current window earlier message"},
+                {"role": "assistant", "content": "completed reply"},
+                {"role": "user", "content": "live message"},
+            ],
+        }
+        result, count = prepare_openrouter_payload(payload, self.config())
+        self.assertEqual(count, 4)
+        self.assertIn("cache_control", result["system"][0])
+        self.assertIn("cache_control", result["messages"][3]["content"][-1])
+        self.assertNotIn("cache_control", result["messages"][4]["content"][1])
+        self.assertIn("cache_control", result["messages"][4]["content"][2])
+        self.assertIn("cache_control", result["messages"][6]["content"][-1])
+        self.assertEqual(result["messages"][7]["content"], "live message")
+        _, repeated_count = prepare_openrouter_payload(result, self.config())
+        self.assertEqual(repeated_count, 4)
+
+    def test_keepalive_trims_live_suffix_after_diary_in_same_user_message(self):
+        payload = {
+            "system": "persona",
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": DIARY_CONTEXT_HEADER},
+                {"type": "text", "text": "[diary-context:#1-#40]\ndiary"},
+                {"type": "text", "text": "LIVE_TIMESTAMP_AND_MESSAGE"},
+            ]}],
+        }
+        prepared, count = prepare_openrouter_payload(payload, self.config())
+        self.assertEqual(count, 2)
+        heartbeat = build_keepalive_payload(prepared)
+        blocks = heartbeat["messages"][0]["content"]
+        self.assertEqual(len(blocks), 3)
+        self.assertEqual(blocks[1]["text"], "[diary-context:#1-#40]\ndiary")
+        self.assertIn("cache_control", blocks[1])
+        self.assertIn("[cache-keepalive]", blocks[2]["text"])
+        self.assertEqual(prepared["messages"][0]["content"][2]["text"],
+                         "LIVE_TIMESTAMP_AND_MESSAGE")
+
+    def test_diary_quote_does_not_become_forge_boundary(self):
+        messages = [
+            {"role": "user", "content": "[forge-verify] actual verifier"},
+            {"role": "assistant", "content": "OK"},
+            {"role": "user", "content": [
+                {"type": "text", "text": "[diary-context:#1-#40]\nquoted [forge-verify]"},
+            ]},
+            {"role": "assistant", "content": "current reply"},
+        ]
+        self.assertEqual(inherited_context_end(messages), 1)
 
 
 if __name__ == "__main__":

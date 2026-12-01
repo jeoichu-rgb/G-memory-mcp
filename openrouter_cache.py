@@ -64,7 +64,7 @@ class OpenRouterCacheConfig:
 
 
 def _strip_cache_directives(value: Any) -> None:
-    """Remove inherited/automatic breakpoints before placing the exact two."""
+    """Remove inherited/automatic breakpoints before applying our policy."""
     if isinstance(value, dict):
         value.pop("cache_control", None)
         for child in value.values():
@@ -183,6 +183,11 @@ _NEW_SESSION_INJECTION_HEADER = (
 )
 _INJECTION_FOOTER = "═══════════════════════════════════════════════════════════════"
 _FORGE_VERIFY_MARKER = "[forge-verify]"
+DIARY_CONTEXT_HEADER = (
+    "[diary-compaction] 以下日记已经替代对应门牌号的原始对话；"
+    "它们不是Jeoi的新消息。"
+)
+DIARY_CONTEXT_BLOCK_PREFIX = "[diary-context:#"
 
 
 def _set_injection_breakpoint(message: Any, ttl: str) -> bool:
@@ -230,27 +235,15 @@ def _set_injection_breakpoint(message: Any, ttl: str) -> bool:
     return False
 
 
-def _set_inherited_context_breakpoint(
-    payload: dict[str, Any], ttl: str
-) -> tuple[bool, int]:
-    """Fix breakpoint 2 at the end of this Session's inherited prefix.
-
-    A forged Session is delimited by its synthetic verification round. A
-    completely fresh Session has no Forge tail; when clip is enabled its
-    optional today/yesterday diary and context summary are split from Jeoi's
-    first real message and cached on their own.
-    """
-    messages = payload.get("messages")
-    if not isinstance(messages, list):
-        return False, -1
-
-    # The raw marker occurs only on the verifier for the current Forge. Older
-    # verifier rounds retained by another Forge are rewritten as 【forge-verify】.
+def inherited_context_end(messages: list[Any]) -> int:
+    """Locate the current Forge verification round, including its reply."""
+    # The last verifier delimits the current window, even when older verifier
+    # rounds survive in the inherited tail. Diary quotes are not verifiers.
     verify_index = -1
     for index, message in enumerate(messages):
         if (isinstance(message, dict)
                 and message.get("role") == "user"
-                and _FORGE_VERIFY_MARKER in _message_text(message)):
+                and _message_text(message).lstrip().startswith(_FORGE_VERIFY_MARKER)):
             verify_index = index
     if verify_index >= 0:
         for index in range(verify_index + 1, len(messages)):
@@ -260,11 +253,23 @@ def _set_inherited_context_breakpoint(
             if message.get("role") == "user":
                 break
             if (message.get("role") == "assistant"
-                    and _set_message_tail_breakpoint(message, ttl)):
-                return True, index
+                    and _message_text(message).strip()):
+                return index
         # During the verification request there is no assistant "ok" yet.
-        if _set_message_tail_breakpoint(messages[verify_index], ttl):
-            return True, verify_index
+        return verify_index
+    return -1
+
+
+def _set_inherited_context_breakpoint(
+    payload: dict[str, Any], ttl: str
+) -> tuple[bool, int]:
+    """Cache the inherited Forge prefix or fresh-session context injection."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return False, -1
+    end = inherited_context_end(messages)
+    if end >= 0 and _set_message_tail_breakpoint(messages[end], ttl):
+        return True, end
 
     for index in range(len(messages) - 1, -1, -1):
         if _set_injection_breakpoint(messages[index], ttl):
@@ -272,10 +277,32 @@ def _set_inherited_context_breakpoint(
     return False, -1
 
 
+def _set_diary_context_breakpoint(
+    payload: dict[str, Any], ttl: str, start_at: int = 0,
+) -> tuple[bool, int]:
+    """Cache the last diary block after the fixed inherited prefix."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return False, -1
+    for index in range(len(messages) - 1, max(start_at, 0) - 1, -1):
+        message = messages[index]
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in reversed(content):
+            if (isinstance(block, dict) and block.get("type") == "text"
+                    and str(block.get("text", "")).startswith(DIARY_CONTEXT_BLOCK_PREFIX)):
+                block["cache_control"] = _directive(ttl)
+                return True, index
+    return False, -1
+
+
 def _set_progressive_user_breakpoint(
     payload: dict[str, Any], ttl: str, start_at: int = 0
 ) -> bool:
-    """Put breakpoint 3 after the latest completed current-Session turn."""
+    """Cache the latest completed current-Session turn after any diary layer."""
     messages = payload.get("messages")
     if not isinstance(messages, list):
         return False
@@ -321,8 +348,8 @@ def prepare_openrouter_payload(
 
     The contract is deliberately explicit: one fixed breakpoint at the end of
     system, one fixed breakpoint after inherited Session context when present,
-    and one moving breakpoint after the latest completed dialogue turn in the
-    current Session. No top-level automatic cache control is used.
+    one after accumulated diary blocks, and one moving breakpoint after the
+    latest completed dialogue turn. At most four explicit points are used.
     """
     payload["session_id"] = config.session_id
 
@@ -345,10 +372,14 @@ def prepare_openrouter_payload(
         payload, config.ttl
     )
     breakpoint_count += int(inherited_set)
+    diary_set, diary_end = _set_diary_context_breakpoint(
+        payload, config.ttl, start_at=inherited_end + 1,
+    )
+    breakpoint_count += int(diary_set)
     breakpoint_count += int(
         _set_progressive_user_breakpoint(
             payload, config.ttl,
-            start_at=inherited_end if inherited_set else 0,
+            start_at=max(inherited_end, diary_end),
         )
     )
     return payload, breakpoint_count
@@ -461,6 +492,15 @@ def build_keepalive_payload(
         return None
 
     kept = copy.deepcopy(messages[:last_cached_index + 1])
+    if kept and isinstance(kept[-1], dict):
+        content = kept[-1].get("content")
+        if isinstance(content, list):
+            cached_end = max(
+                (index for index, block in enumerate(content)
+                 if _has_cache_control(block)), default=-1,
+            )
+            if cached_end >= 0:
+                kept[-1]["content"] = content[:cached_end + 1]
     keepalive_block = {"type": "text", "text": prompt}
 
     if kept and isinstance(kept[-1], dict) and kept[-1].get("role") == "user":
