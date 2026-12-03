@@ -450,14 +450,14 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         await self.control(self.devin, "devin:keepalive_toggle", self.request(self.devin, False))
         self.scope["_devin_client"].cancel.assert_awaited_once_with("another-acp-session")
 
-    async def start_openrouter_request(self):
+    async def start_openrouter_request(self, usage=None):
         started = asyncio.Event()
         finish = asyncio.Event()
 
         async def post(*args, **kwargs):
             started.set()
             await finish.wait()
-            return SimpleNamespace(status_code=200, json=lambda: {"usage": {}})
+            return SimpleNamespace(status_code=200, json=lambda: {"usage": usage or {}})
 
         client = SimpleNamespace(post=post)
         manager = AsyncMock()
@@ -478,6 +478,23 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         pending = asyncio.create_task(self.scope["run_api_cache_keepalive"](self.api))
         await asyncio.wait_for(started.wait(), timeout=2)
         return pending, finish
+
+    async def test_successful_openrouter_keepalive_records_its_window_cost(self):
+        record = Mock()
+        self.scope.update({
+            "_record_openrouter_window_cost": record,
+            "_cache_read_tokens": lambda usage: usage.get("cache_read_input_tokens", 0),
+            "_response_output_summary": lambda data: ("end_turn", [], ""),
+        })
+        pending, finish = await self.start_openrouter_request({
+            "cost": 0.025, "input_tokens": 3, "output_tokens": 1,
+            "cache_read_input_tokens": 1000,
+        })
+        finish.set()
+        result = await pending
+        self.assertTrue(result["success"])
+        self.assertTrue(result["hit"])
+        record.assert_called_once_with(self.api, 0.025)
 
     async def test_completed_openrouter_request_does_not_update_a_rebound_scheduler(self):
         pending, finish = await self.start_openrouter_request()
