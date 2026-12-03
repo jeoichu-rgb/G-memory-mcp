@@ -9,6 +9,7 @@ Port: 8081
 
 import asyncio
 import json
+import math
 import uuid
 import os
 import logging
@@ -1041,6 +1042,22 @@ async def run_api_cache_keepalive(session: "Session") -> dict:
         data = {}
     usage = data.get("usage") if isinstance(data, dict) else {}
     usage = usage if isinstance(usage, dict) else {}
+    # KAL bypasses transcript turn accounting but still spends this window's
+    # balance. Prefer provider billing; otherwise use the same token estimate.
+    kal_usage = {
+        "input_tokens": usage.get("input_tokens", usage.get("prompt_tokens", 0)),
+        "output_tokens": usage.get("output_tokens", usage.get("completion_tokens", 0)),
+        "cache_read_input_tokens": _cache_read_tokens(usage),
+        "cache_creation_input_tokens": usage.get("cache_creation_input_tokens", 0),
+    }
+    if "input_tokens" not in usage:
+        kal_usage["input_tokens"] = max(
+            0, kal_usage["input_tokens"] - kal_usage["cache_read_input_tokens"]
+        )
+    _record_openrouter_window_cost(
+        session, float(usage["cost"]) if usage.get("cost") is not None
+        else _estimate_openrouter_cost(kal_usage),
+    )
     stop_reason, output_blocks, output_preview = _response_output_summary(data)
     cached = _cache_read_tokens(usage)
     hit = cached > 0
@@ -1732,6 +1749,27 @@ def _accumulate_session_usage(session, turn_usage, turn_cost):
     session.total_cache_read += turn_usage.get("cache_read_input_tokens", 0)
     session.total_cache_create += turn_usage.get("cache_creation_input_tokens", 0)
     session.total_cost += turn_cost
+    if session.runtime == OPENROUTER_RUNTIME:
+        _record_openrouter_window_cost(session, turn_cost)
+
+
+def _openrouter_window_cost(session) -> float:
+    """Recover older windows from their own messages, never Forge ancestry."""
+    cost = getattr(session, "openrouter_window_cost", None)
+    if cost is None:
+        cost = sum(
+            float(meta.get("cost", 0) or 0)
+            for msg in load_history(session.id).get("messages", [])
+            if isinstance(meta := msg.get("usage_meta"), dict)
+            and meta.get("runtime") == OPENROUTER_RUNTIME
+        )
+        session.openrouter_window_cost = cost
+    return cost
+
+
+def _record_openrouter_window_cost(session, cost: float):
+    session.openrouter_window_cost = _openrouter_window_cost(session) + cost
+    save_session_meta(session)
 
 
 def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
@@ -1947,6 +1985,7 @@ def save_session_meta(session: "Session"):
         "created_at": session.created_at.isoformat(),
         "last_active": session.last_active.isoformat(),
         "first_msg_seen": session.first_msg_seen,
+        "openrouter_window_cost": getattr(session, "openrouter_window_cost", None),
     }
     path = history_path(session.id)
     # Load existing file to preserve messages
@@ -2133,6 +2172,7 @@ def load_all_sessions() -> list["Session"]:
             session.inherited_from = meta.get("inherited_from")
             session.session_diary_path = meta.get("session_diary_path", "")
             session.first_msg_seen = meta.get("first_msg_seen", False)
+            session.openrouter_window_cost = meta.get("openrouter_window_cost")
             if meta.get("created_at"):
                 try:
                     session.created_at = datetime.fromisoformat(meta["created_at"])
@@ -6558,6 +6598,8 @@ def _sync_background_binding(session: Session) -> None:
 def _set_dashboard_session(session: Session) -> None:
     """Remember the session currently selected in chat for Usage auto mode."""
     peb_state["dashboard_session_id"] = session.id
+    if session.runtime == OPENROUTER_RUNTIME:
+        peb_state["openrouter_dashboard_session_id"] = session.id
     save_peb_state()
 
 
@@ -10258,6 +10300,22 @@ _OPENROUTER_USAGE_CACHE = {"ts": 0.0, "data": None}
 
 @app.get("/api/usage/openrouter")
 async def openrouter_usage(force: int = 0):
+    # Window selection stays live even when the account response is cached.
+    sid = next((sid for sid in (
+        peb_state.get("dashboard_session_id"),
+        peb_state.get("openrouter_dashboard_session_id"),
+        _api_scheduler_state().get("gateway_session_id"),
+    ) if sid in sessions and sessions[sid].runtime == OPENROUTER_RUNTIME), None)
+    session = sessions.get(sid)
+    window = {
+        "session_id": sid,
+        "session_cost": _openrouter_window_cost(session) if session else None,
+        "session_cost_estimated": True,
+    }
+    return {**await _openrouter_account_usage(force), **window}
+
+
+async def _openrouter_account_usage(force: int = 0):
     now = time_mod.time()
     if (not force and _OPENROUTER_USAGE_CACHE["data"]
             and now - _OPENROUTER_USAGE_CACHE["ts"] < _USAGE_CACHE_SECS):
@@ -10268,10 +10326,16 @@ async def openrouter_usage(force: int = 0):
                 "error": "OPENROUTER_API_KEY not configured"}
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(
-                "https://openrouter.ai/api/v1/key",
-                headers={"Authorization": f"Bearer {key}"},
+            credits_key = os.getenv("OPENROUTER_MANAGEMENT_KEY", "").strip() or key
+            response, credits_response = await asyncio.gather(
+                client.get("https://openrouter.ai/api/v1/key",
+                           headers={"Authorization": f"Bearer {key}"}),
+                client.get("https://openrouter.ai/api/v1/credits",
+                           headers={"Authorization": f"Bearer {credits_key}"}),
+                return_exceptions=True,
             )
+        if isinstance(response, Exception):
+            raise response
     except Exception as exc:
         return {"ok": False, "configured": True,
                 "error": f"OpenRouter usage api unreachable: {exc}"}
@@ -10293,7 +10357,29 @@ async def openrouter_usage(force: int = 0):
         "limit_reset": raw.get("limit_reset"),
         "is_free_tier": raw.get("is_free_tier", False),
         "expires_at": raw.get("expires_at"),
+        "total_credits": None,
+        "total_usage": None,
+        "balance_remaining": None,
+        "credits_error": None,
     }
+    if isinstance(credits_response, Exception):
+        data["credits_error"] = "unreachable"
+    elif credits_response.status_code != 200:
+        data["credits_error"] = (
+            "management_key_required" if credits_response.status_code == 403
+            else f"http_{credits_response.status_code}"
+        )
+    else:
+        try:
+            credits = credits_response.json()["data"]
+            total = float(credits["total_credits"])
+            used = float(credits["total_usage"])
+            if not math.isfinite(total) or not math.isfinite(used):
+                raise ValueError("Non-finite credit totals")
+            data.update(total_credits=total, total_usage=used,
+                        balance_remaining=total - used)
+        except (KeyError, TypeError, ValueError):
+            data["credits_error"] = "invalid_response"
     _OPENROUTER_USAGE_CACHE["ts"] = now
     _OPENROUTER_USAGE_CACHE["data"] = data
     return data

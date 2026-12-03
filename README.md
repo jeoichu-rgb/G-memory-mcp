@@ -130,6 +130,8 @@ CC CLI 在 tmux detached 中 = 真 PTY = 交互式 = 走 Pro/Max 订阅固定价
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-...
+# 可选：账户余额接口要求管理密钥时配置，仅用于服务端读取 /credits
+OPENROUTER_MANAGEMENT_KEY=...
 # 可选；API 通道默认只挂载以下两个 MCP，并用 ToolSearch 按需加载 schema
 OPENROUTER_MCP_SERVERS=claude_ai_Erik_tools,claude_ai_coreading
 # 同一条长期主聊天跨 UI Session 共用这个 sticky routing key
@@ -138,7 +140,7 @@ OPENROUTER_SESSION_ID=jeoi-erik-main
 OPENROUTER_CACHE_TTL=1h
 ```
 
-API 通道使用隔离的 `/home/erik/.claude-openrouter` 配置与 transcript 目录，模型固定为 OpenRouter 的 Claude Opus 4.6（200k context）。Claude Code 的请求先经过网关内置的 `/openrouter/*` 透明代理：保留 CC 原生 system/tools/history 和工具循环，只补 OpenRouter 的稳定 `session_id`、`provider.only=["anthropic"]`、`allow_fallbacks=true`，去掉会绕开 sticky routing 的 `provider.order/sort`。缓存严格使用两个显式 1h 断点：固定 system 末尾 + 倒数第 2 条无附件、非 tool-result 的真实 user；不使用顶层自动 `cache_control`。Session 第一轮后模型和 effort 锁定，到边界才允许换，避免拆成另一套缓存。每条 API 回复显示 token、缓存命中率和估算费用；Dashboard 的 OpenRouter 卡通过 `/api/v1/key` 显示 Key 的精确累计用量。未配置 Key 时选择 API 只会返回明确错误，不会关闭正在运行的订阅通道。
+API 通道使用隔离的 `/home/erik/.claude-openrouter` 配置与 transcript 目录，模型固定为 OpenRouter 的 Claude Opus 4.6（200k context）。Claude Code 的请求先经过网关内置的 `/openrouter/*` 透明代理：保留 CC 原生 system/tools/history 和工具循环，只补 OpenRouter 的稳定 `session_id`、`provider.only=["anthropic"]`、`allow_fallbacks=true`，去掉会绕开 sticky routing 的 `provider.order/sort`。缓存严格使用两个显式 1h 断点：固定 system 末尾 + 倒数第 2 条无附件、非 tool-result 的真实 user；不使用顶层自动 `cache_control`。Session 第一轮后模型和 effort 锁定，到边界才允许换，避免拆成另一套缓存。每条 API 回复显示 token、缓存命中率和估算费用；Dashboard 的 OpenRouter 卡左侧显示当前 OR 窗口估算费用和该 Key 本周消费（OR 的 UTC 周），右侧通过 `/api/v1/credits` 显示账户累计入账总额及余额（`total_credits - total_usage`）；进度条按账户总消费计算。窗口费用独立持久化，包含改版后的聊天、后台 oneshot 与 KAL；旧窗口仅能回填已保存消息中的费用，可能缺少历史后台开销。切换 OR 窗口后随之切换，Forge 新窗独立计费，不重复计入继承上下文。切到其他通道时保留最后选中的 OR 窗口。余额接口若要求管理密钥，在服务器设置 `OPENROUTER_MANAGEMENT_KEY`；未配置或查询失败时显示余额不可用，绝不回退成 Key 限额。管理密钥仅用于服务端查询余额，不用于推理或返回前端。未配置 Key 时选择 API 只会返回明确错误，不会关闭正在运行的订阅通道。
 
 API 长窗的生命周期固定为：当前 Session 保留完整原文，不做中途 DS 摘要；完成 70 个 `user + assistant` 回合后只显示边界提醒，等待 Jeoi 手动点击 Forge，绝不自动换窗。手动 Forge 后执行：写一次 Session 总日记 → Forge 最近约 15k token 原始 transcript → 合并 `pending core memory` → 创建新窗。日记、Forge 继承区、工具子轮、后台 oneshot 和现有 Forge 验证都不计回合。新 transcript 的顺序是 `CC system/tools/CLAUDE.md → 上一 Session 总日记 → Forge 15k 原文 → 新 Session 对话`。
 
