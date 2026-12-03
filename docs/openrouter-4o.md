@@ -35,6 +35,22 @@ KAL payload translation, existing diary/KAL regression tests, and frontend
 model routing. Real OR/Claude Code/MCP integration requires a VPS smoke test;
 passing unit tests does not establish live provider availability.
 
+## MCP transport configuration
+
+The OR profile still uses `OPENROUTER_MCP_SERVERS` to select servers (default:
+`claude_ai_Erik_tools,claude_ai_coreading`). URL-only legacy entries are copied
+into the generated profile with an explicit transport: paths ending in `/sse`
+(including a trailing slash or query string) use `sse`; other paths use `http`.
+Explicit `type` values, headers and stdio commands are preserved. A custom SSE
+endpoint without an `/sse` suffix needs an explicit `"type": "sse"` in its source
+configuration. A configuration file listing a server is not proof of a live
+connection; verify with `/mcp` in the running Claude Code process.
+
+After deploying this fix, restart the gateway and start a new OR session so the
+CLI loads the corrected `--mcp-config` file. Restarting the gateway alone keeps
+an existing tmux process alive and does not reload that process's MCP servers.
+Loading tools changes the prompt prefix, so the first request may miss cache.
+
 ## Diagnosing a zero cache rate
 
 The 4o wire adapter removes only `x-anthropic-billing-header:` lines from

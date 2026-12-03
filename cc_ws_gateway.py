@@ -69,6 +69,7 @@ from runtime_policy import (
     session_route_change_locked,
     subscription_only_task_blocked,
 )
+from claude_mcp_config import normalize_claude_mcp_server
 from hook_config import (
     is_managed_thinking_hook_tool,
     merge_hook_configs,
@@ -1208,8 +1209,10 @@ def _ensure_openrouter_runtime_config(settings: dict | None = None,
         "OPENROUTER_MCP_SERVERS",
         "claude_ai_Erik_tools,claude_ai_coreading",
     ).split(",") if name.strip()]
-    api_servers = {name: all_servers[name] for name in allowed_names
-                   if name in all_servers}
+    api_servers = {
+        name: normalize_claude_mcp_server(all_servers[name])
+        for name in allowed_names if name in all_servers
+    }
 
     source_perms = permissions or project_settings.get("permissions", {})
     source_allow = source_perms.get("allow", [])
@@ -8642,13 +8645,13 @@ async def websocket_endpoint(ws: WebSocket):
                         await ws.send_json({"event": "mcp:error", "message": "name and url required"})
                         continue
                     settings = read_claude_settings()
-                    settings.setdefault("mcpServers", {})[mcp_name] = {"url": mcp_url}
+                    settings.setdefault("mcpServers", {})[mcp_name] = normalize_claude_mcp_server({"url": mcp_url})
                     perms = settings.setdefault("permissions", {}).setdefault("allow", [])
                     pattern = f"mcp__{mcp_name}"
                     if pattern not in perms:
                         perms.append(pattern)
                     write_claude_settings(settings)
-                    log.info(f"MCP added: {mcp_name} → {mcp_url}")
+                    log.info("MCP added: %s", mcp_name)
                     await ws.send_json({"event": "mcp:list", "servers": _mcp_server_list()})
                 except Exception as e:
                     log.exception(f"mcp:add error: {e}")
@@ -9903,7 +9906,7 @@ async def add_mcp_server(request: Request):
 
     settings = read_claude_settings()
     servers = settings.setdefault("mcpServers", {})
-    servers[name] = {"url": url}
+    servers[name] = normalize_claude_mcp_server({"url": url})
 
     # Auto-enable
     permissions = settings.setdefault("permissions", {}).setdefault("allow", [])
@@ -9912,7 +9915,7 @@ async def add_mcp_server(request: Request):
         permissions.append(pattern)
 
     write_claude_settings(settings)
-    log.info(f"MCP added: {name} → {url}")
+    log.info("MCP added: %s", name)
     return {"ok": True}
 
 
