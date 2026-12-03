@@ -802,6 +802,12 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
                 return JSONResponse({"type": "error", "error": {
                     "type": "invalid_request_error", "message": str(exc),
                 }}, status_code=400)
+            model_name = str(wire_payload.get("model", "")).lower()
+            if (is_4o(model_name) or "claude-opus" in model_name) and isinstance(wire_payload.get("tools"), list):
+                wire_payload = dict(wire_payload)
+                wire_payload["tools"] = json.loads(
+                    json.dumps(wire_payload["tools"], sort_keys=True, ensure_ascii=False)
+                )
             body = json.dumps(wire_payload, ensure_ascii=False, separators=(",", ":")).encode()
             if bridge_4o:
                 api_diag("OR_4O_CACHE_REQUEST", gateway_session_id=gateway_session_id,
