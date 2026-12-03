@@ -169,5 +169,11 @@ for (const route of ['devin', 'openrouter']) {
 }
 
 assert.equal((html.match(/id="devinKalButton"/g) || []).length, 1);
+run("setActiveModel('openrouter:openai/gpt-4o-2024-11-20')");
+assert.equal(context.contextTotal, 128000);
+assert.equal(sent.at(-1).event, 'openrouter:keepalive_status');
+assert.ok(html.includes('>4o（1120）OR</option>'));
+run("setActiveModel('openrouter:anthropic/claude-opus-4.6')");
+assert.equal(context.contextTotal, 200000);
 assert.ok(html.includes('onclick="toggleDevinKeepalive()" hidden disabled>KAL</button>'));
 console.log('KAL model routing, session isolation, stale status rejection and frontend syntax passed');
