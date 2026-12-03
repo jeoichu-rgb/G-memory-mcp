@@ -23,6 +23,7 @@ class OpenRouterUsageTests(unittest.IsolatedAsyncioTestCase):
             "_openrouter_window_cost", "_record_openrouter_window_cost",
             "_accumulate_session_usage", "save_session_meta", "load_all_sessions",
             "load_history", "history_path",
+            "_session_usage_totals", "_usage_ws_payload", "_broadcast_session_history",
         }
         nodes = []
         for node in ast.parse((ROOT / "cc_ws_gateway.py").read_text()).body:
@@ -52,6 +53,11 @@ class OpenRouterUsageTests(unittest.IsolatedAsyncioTestCase):
             "_USAGE_CACHE_SECS": 60, "sessions": {}, "peb_state": {},
             "_api_scheduler_state": lambda: {}, "save_peb_state": Mock(),
             "_runtime_for_model": lambda model: "openrouter",
+            "WebSocket": object, "_frontend_ws_sessions": {},
+            "_cache_hit_rate": lambda usage: 0,
+            "_claude_model_id": lambda model: model,
+            "is_4o": lambda model: "gpt-4o" in model,
+            "DEVIN_MODEL_ID": "devin-model",
         }
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "usage-test", "exec"), self.scope)
         self.a = self.session("or-a")
@@ -154,6 +160,32 @@ class OpenRouterUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(self.scope["_openrouter_window_cost"](restored), 1.85)
         self.scope["_accumulate_session_usage"](restored, {}, 0.2)
         self.assertAlmostEqual(restored.openrouter_window_cost, 2.05)
+
+    async def test_chat_reply_and_history_use_dashboard_cost_after_restart(self):
+        self.scope["_record_openrouter_window_cost"](self.a, 2.5)
+        restored = self.scope["load_all_sessions"]()[0]
+        self.assertEqual(restored.total_cost, 0)  # process-local accumulator
+        self.scope["_accumulate_session_usage"](restored, {"input_tokens": 7700}, 0.1)
+        self.scope["sessions"][restored.id] = restored
+        restored.model = "openrouter:openai/gpt-4o-2024-11-20"
+        context = {"input_tokens": 7700}
+        payload = self.scope["_usage_ws_payload"](restored, {"input_tokens": 30000}, 0.1, context)
+        self.assertAlmostEqual(payload["session_usage"]["total_cost"], (await self.usage())["session_cost"])
+        self.assertAlmostEqual(payload["cost"], 0.1)  # bubble stays per-turn
+        self.assertEqual(payload["sessionId"], restored.id)
+        self.assertEqual(payload["context_size"], context)
+        self.assertEqual(payload["context_window"], 128000)
+        ws = SimpleNamespace(send_json=AsyncMock())
+        self.scope["_frontend_ws_sessions"][1] = (ws, restored.id)
+        await self.scope["_broadcast_session_history"](restored)
+        history = ws.send_json.await_args.args[0]
+        self.assertEqual(history["session_usage"], payload["session_usage"])
+
+    def test_other_routes_keep_their_existing_cost_source(self):
+        devin = self.session("devin", "devin")
+        devin.total_cost = 8
+        devin.openrouter_window_cost = 99
+        self.assertEqual(self.scope["_session_usage_totals"](devin)["total_cost"], 8)
 
 
 if __name__ == "__main__":

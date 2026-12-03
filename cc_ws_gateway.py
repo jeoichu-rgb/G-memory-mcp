@@ -1860,6 +1860,20 @@ def _record_openrouter_window_cost(session, cost: float):
     save_session_meta(session)
 
 
+def _session_usage_totals(session):
+    """Use the same durable OR window total as the dashboard."""
+    return {
+        "total_input": session.total_input,
+        "total_output": session.total_output,
+        "total_cache_read": session.total_cache_read,
+        "total_cache_create": session.total_cache_create,
+        "total_cost": (
+            _openrouter_window_cost(session)
+            if session.runtime == OPENROUTER_RUNTIME else session.total_cost
+        ),
+    }
+
+
 def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
     """Build WS payload dict for usage events. context_usage is the LAST
     API call's usage — the frontend context bar reads context_size as the
@@ -1868,6 +1882,7 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
     runtime = getattr(session, "runtime", _runtime_for_model(session.model))
     is_devin = runtime == DEVIN_RUNTIME
     return {
+        "sessionId": session.id,
         "usage": turn_usage,
         "turn_usage": turn_usage,
         "cost": turn_cost,
@@ -1881,13 +1896,7 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
         "context_window": (
             session.devin_context_window if is_devin else (128_000 if is_4o(session.model) else 200_000)
         ),
-        "session_usage": {
-            "total_input": session.total_input,
-            "total_output": session.total_output,
-            "total_cache_read": session.total_cache_read,
-            "total_cache_create": session.total_cache_create,
-            "total_cost": session.total_cost,
-        },
+        "session_usage": _session_usage_totals(session),
         "context_size": context_usage or turn_usage,
         "compaction_count": session.compaction_count,
         "turn_count": session.turn_count,
@@ -2159,6 +2168,7 @@ async def _broadcast_session_history(
         "event": "session:history",
         "sessionId": session.id,
         "messages": history.get("messages", []),
+        "session_usage": _session_usage_totals(session),
         "model": session.model,
         "effort": session.effort,
         "turn_count": session.turn_count,
@@ -7818,6 +7828,7 @@ async def websocket_endpoint(ws: WebSocket):
                         "event": "session:history",
                         "sessionId": sid,
                         "messages": history.get("messages", []),
+                        "session_usage": _session_usage_totals(current_session),
                         "model": current_session.model,
                         "effort": current_session.effort,
                         "turn_count": current_session.turn_count,

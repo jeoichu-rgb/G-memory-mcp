@@ -1345,6 +1345,8 @@ let messageElements = {};  // msgId → DOM element
 let isStreaming = false;
 let contextUsed = 0;
 let contextTotal = 200000;
+let contextSessionCost = null;
+let contextCostSessionId = null;
 let compactionCount = 0;
 let keepaliveControl = null;
 let keepaliveRequestId = 0;
@@ -1529,6 +1531,7 @@ function handleWSMessage(data) {
       break;
 
     case 'message:complete':
+      if (data.sessionId && data.sessionId !== currentSessionId) break;
       finalizeMessage(data);
       refreshKeepaliveControl();
       break;
@@ -1551,13 +1554,14 @@ function handleWSMessage(data) {
         setActiveModel(data.model);
       }
       renderHistory(data.messages || []);
+      applyUsageUpdate(data);
       if (data.effort) {
         document.getElementById('effortSelect').value = data.effort;
       }
       break;
 
     case 'system:usage':
-      updateContext(data.usage);
+      applyUsageUpdate(data);
       break;
 
     case 'config:defaults':
@@ -1935,14 +1939,7 @@ function finalizeMessage(data) {
   currentTextNode = null;
 
   // Update context bar — use context_size (last API call's real window, not cumulative)
-  const ctxUsage = data.context_size || turnUsage;
-  if (Number(data.context_window) > 0) {
-    contextTotal = Number(data.context_window);
-  }
-  if (data.compaction_count !== undefined) compactionCount = data.compaction_count;
-  if (data.session_usage || ctxUsage) {
-    updateContextFromSession(data.session_usage, ctxUsage, data.cost);
-  }
+  applyUsageUpdate(data);
   if (data.compacted) {
     showCompactionToast();
   }
@@ -2008,6 +2005,9 @@ function formatMessageUsage(source) {
 }
 
 function clearMessages() {
+  contextSessionCost = null;
+  contextCostSessionId = null;
+  renderContextBar();
   document.getElementById('messages').innerHTML = `
     <div class="empty-state" id="emptyState">
       <div class="empty-icon">E</div>
@@ -2459,15 +2459,14 @@ function switchEffort() {
 /* ══════════════════════════════════════
    CONTEXT BAR
 ══════════════════════════════════════ */
-function updateContext(usage) {
-  if (!usage) return;
-  const input = usage.input_tokens || 0;
-  const output = usage.output_tokens || 0;
-  contextUsed = input + output;
-  renderContextBar();
+function applyUsageUpdate(data) {
+  if (data.sessionId && data.sessionId !== currentSessionId) return;
+  if (Number(data.context_window) > 0) contextTotal = Number(data.context_window);
+  if (data.compaction_count !== undefined) compactionCount = data.compaction_count;
+  updateContextFromSession(data.session_usage, data.context_size || data.turn_usage || data.usage);
 }
 
-function updateContextFromSession(su, msgUsage, cost) {
+function updateContextFromSession(su, msgUsage) {
   // Context window = last API call's input total (output doesn't occupy next turn's window)
   if (msgUsage) {
     const inp = msgUsage.input_tokens || 0;
@@ -2476,28 +2475,20 @@ function updateContextFromSession(su, msgUsage, cost) {
     contextUsed = inp + cacheRead + cacheCreate;
   }
 
-  const sessionCost = su ? (su.total_cost || 0) : 0;
-  const totalCacheRead = su ? (su.total_cache_read || 0) : 0;
-
-  let label = `${fmtTokens(contextUsed)} / ${fmtTokens(contextTotal)}`;
-  if (sessionCost) label += ` · $${sessionCost.toFixed(4)}`;
-
-  document.getElementById('contextText').textContent = label;
-
-  const pct = Math.round((contextUsed / contextTotal) * 100);
-  const fill = document.getElementById('contextFill');
-  fill.style.width = pct + '%';
-  if (pct < 40) fill.style.background = 'var(--context-green)';
-  else if (pct < 70) fill.style.background = 'var(--context-yellow)';
-  else fill.style.background = 'var(--context-red)';
+  if (su?.total_cost != null && Number.isFinite(Number(su.total_cost))) {
+    contextSessionCost = Number(su.total_cost);
+    contextCostSessionId = currentSessionId;
+  }
+  renderContextBar();
 }
 
 function renderContextBar() {
   const pct = Math.round((contextUsed / contextTotal) * 100);
-  const kUsed = (contextUsed / 1000).toFixed(1);
-  const kTotal = (contextTotal / 1000).toFixed(0);
-
-  document.getElementById('contextText').textContent = `${kUsed}k / ${kTotal}k (${pct}%)`;
+  let label = `${fmtTokens(contextUsed)} / ${fmtTokens(contextTotal)}`;
+  if (contextCostSessionId === currentSessionId && contextSessionCost != null) {
+    label += ` · $${contextSessionCost.toFixed(4)}`;
+  }
+  document.getElementById('contextText').textContent = label;
 
   const fill = document.getElementById('contextFill');
   fill.style.width = pct + '%';
