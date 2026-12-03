@@ -8,8 +8,12 @@ import copy
 import hashlib
 import json
 import uuid
+from collections import OrderedDict
 
 MODEL = "openai/gpt-4o-2024-11-20"
+
+# Store fingerprints only, bounded across sessions. No prompt text is retained.
+_cache_request_history = OrderedDict()
 
 
 def is_4o(model):
@@ -35,7 +39,7 @@ def _system_content(value):
     return result
 
 
-def cache_diagnostics(original, wire):
+def cache_diagnostics(original, wire, session_key=None):
     """Return sizes/hashes only; never log instructions, chat text or keys."""
     def fingerprint(value):
         raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -47,10 +51,88 @@ def cache_diagnostics(original, wire):
     stripped = sum(line.lstrip().startswith("x-anthropic-billing-header:")
                    for block in blocks if block["type"] == "text"
                    for line in block["text"].splitlines())
-    return {"system_hash": fingerprint(system), "tools_hash": fingerprint(wire.get("tools", [])),
+    result = {"system_hash": fingerprint(system), "tools_hash": fingerprint(wire.get("tools", [])),
             "first_message_hash": fingerprint(first),
             "original_system_hash": fingerprint(original.get("system")),
             "billing_header_lines_removed": stripped, "message_count": len(messages)}
+
+    def wire_fingerprint(value):
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        return {"hash": hashlib.sha256(raw).hexdigest()[:20], "bytes": len(raw)}
+
+    signatures = []
+    for message in messages:
+        content = message.get("content")
+        content_blocks = content if isinstance(content, list) else [content]
+        signatures.append({
+            **wire_fingerprint(message), "role": message.get("role"),
+            "metadata_hash": wire_fingerprint({
+                k: v for k, v in message.items() if k != "content"
+            })["hash"],
+            "blocks": [wire_fingerprint(block) for block in content_blocks],
+        })
+    parameters = {k: wire_fingerprint(v)["hash"] for k, v in wire.items()
+                  if k not in ("messages", "tools")}
+    current = {
+        "messages": signatures,
+        "tools": wire_fingerprint(wire.get("tools", [])),
+        "parameters": parameters,
+        "top_level_fields": list(wire),
+    }
+    result.update({
+        "diagnostics_version": 2,
+        "wire_body": wire_fingerprint(wire),
+        "system_wire": wire_fingerprint(system),
+        "tools_wire": current["tools"],
+        "message_signatures": signatures,
+        "parameter_hashes": parameters,
+        "wire_top_level_fields": current["top_level_fields"],
+    })
+    previous = _cache_request_history.get(session_key) if session_key else None
+    if previous is None:
+        result["history_relation"] = "first_request"
+    else:
+        old_messages = previous["messages"]
+        common = 0
+        for old, new in zip(old_messages, signatures):
+            if old["hash"] != new["hash"]:
+                break
+            common += 1
+        relation = ("changed" if common < min(len(old_messages), len(signatures))
+                    else "append_only" if len(signatures) > len(old_messages)
+                    else "truncated" if len(signatures) < len(old_messages)
+                    else "identical")
+        result.update({
+            "history_relation": relation,
+            "previous_message_count": len(old_messages),
+            "unchanged_leading_messages": common,
+            "unchanged_leading_message_json_bytes": sum(
+                m["bytes"] for m in signatures[:common]),
+            "tools_wire_changed": previous["tools"] != current["tools"],
+            "changed_parameters": sorted(
+                k for k in previous["parameters"].keys() | parameters.keys()
+                if previous["parameters"].get(k) != parameters.get(k)),
+            "top_level_order_changed": previous["top_level_fields"] != current["top_level_fields"],
+        })
+        if relation == "changed":
+            old, new = old_messages[common], signatures[common]
+            shared_blocks = 0
+            for old_block, new_block in zip(old["blocks"], new["blocks"]):
+                if old_block["hash"] != new_block["hash"]:
+                    break
+                shared_blocks += 1
+            result.update({
+                "first_changed_message_1based": common + 1,
+                "first_changed_message_role": new["role"],
+                "message_metadata_changed": old["metadata_hash"] != new["metadata_hash"],
+                "unchanged_leading_blocks_in_changed_message": shared_blocks,
+            })
+    if session_key:
+        _cache_request_history[session_key] = current
+        _cache_request_history.move_to_end(session_key)
+        while len(_cache_request_history) > 64:
+            _cache_request_history.popitem(last=False)
+    return result
 
 
 def _content(value):
