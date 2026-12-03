@@ -806,7 +806,9 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
             if bridge_4o:
                 api_diag("OR_4O_CACHE_REQUEST", gateway_session_id=gateway_session_id,
                          sticky_session_id=sticky_id, job=request_job,
-                         **four_o_cache_diagnostics(payload, wire_payload))
+                         **four_o_cache_diagnostics(
+                             payload, wire_payload,
+                             session_key=(gateway_session_id, request_job)))
 
     headers = {
         name: value

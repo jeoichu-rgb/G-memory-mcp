@@ -78,3 +78,15 @@ parsing. An upstream zero with stable system/tools/first-message hashes requires
 further provider/routing investigation. Hash changes identify which prefix
 component changed; the hashes alone don't prove cache eligibility. Removing a
 billing header is a targeted mitigation, not proof it caused a particular miss.
+
+Version 2 request diagnostics compare consecutive calls in each gateway session
+and job. `history_relation` reports `first_request`, `append_only`, `identical`,
+`changed`, or `truncated`. Changes include the first changed message (one-based,
+including system messages), its role, the unchanged leading content blocks,
+tool wire changes and changed parameter names. Wire fingerprints preserve JSON
+key order, unlike the original canonical hashes. Per-message/block hashes and
+serialized byte counts cover the complete history without logging text. Byte
+counts are JSON sizes, not tokenizer counts. At most 64 hash-only baselines are
+held in memory; restarting the gateway starts a new baseline. Normal requests
+and background jobs have separate baselines. These diagnostics do not alter
+the provider request or initiate additional model calls.
