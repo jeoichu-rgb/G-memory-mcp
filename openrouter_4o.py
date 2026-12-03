@@ -5,6 +5,7 @@ Cache markers remain in local snapshots for KAL prefix selection, but are never
 sent to GPT-4o: its upstream cache is automatic, with no configurable 1h TTL.
 """
 import copy
+import hashlib
 import json
 import uuid
 
@@ -13,6 +14,43 @@ MODEL = "openai/gpt-4o-2024-11-20"
 
 def is_4o(model):
     return str(model or "").removeprefix("openrouter:").lstrip("~") == MODEL
+
+
+def _system_content(value):
+    """Drop Claude-only billing telemetry, never instructions or user text.
+
+    Some CLI builds put a rotating cch nonce before the entire stable prefix.
+    Keep the original payload/snapshot intact, and normalize the 4o wire only.
+    """
+    blocks = _content(value)
+    result = []
+    for block in blocks:
+        if block["type"] == "text":
+            text = "".join(line for line in block["text"].splitlines(keepends=True)
+                           if not line.lstrip().startswith("x-anthropic-billing-header:"))
+            if text.strip():
+                result.append({"type": "text", "text": text})
+        else:
+            result.append(block)
+    return result
+
+
+def cache_diagnostics(original, wire):
+    """Return sizes/hashes only; never log instructions, chat text or keys."""
+    def fingerprint(value):
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()[:20]
+    messages = wire.get("messages", [])
+    system = [m for m in messages if m.get("role") == "system"]
+    first = next((m for m in messages if m.get("role") != "system"), None)
+    blocks = _content(original.get("system", []))
+    stripped = sum(line.lstrip().startswith("x-anthropic-billing-header:")
+                   for block in blocks if block["type"] == "text"
+                   for line in block["text"].splitlines())
+    return {"system_hash": fingerprint(system), "tools_hash": fingerprint(wire.get("tools", [])),
+            "first_message_hash": fingerprint(first),
+            "original_system_hash": fingerprint(original.get("system")),
+            "billing_header_lines_removed": stripped, "message_count": len(messages)}
 
 
 def _content(value):
@@ -39,7 +77,9 @@ def chat_payload(payload):
     """Create Chat Completions input without mutating a prepared KAL snapshot."""
     messages = []
     if payload.get("system"):
-        messages.append({"role": "system", "content": _content(payload["system"])})
+        system = _system_content(payload["system"])
+        if system:
+            messages.append({"role": "system", "content": system})
     for message in payload.get("messages", []):
         blocks = message.get("content", [])
         if isinstance(blocks, str):
@@ -133,7 +173,7 @@ def _event(kind, **data):
     return (f"event: {kind}\ndata: " + json.dumps({"type": kind, **data}, ensure_ascii=False) + "\n\n").encode()
 
 
-async def message_stream(lines):
+async def message_stream(lines, on_usage=None):
     """Stream text immediately; assemble fragmented parallel tool calls safely.
 
     Finish only after the trailing usage chunk, so transcript/cache billing is
@@ -145,6 +185,8 @@ async def message_stream(lines):
     usage = {}
     finish = None
     done = False
+    generation_id = None
+    usage_seen = False
     try:
         async for line in lines:
             if not line.startswith("data:"):
@@ -154,6 +196,7 @@ async def message_stream(lines):
                 done = True
                 break
             data = json.loads(raw)
+            generation_id = data.get("id") or generation_id
             if data.get("error"):
                 raise ValueError(str(data["error"]))
             if not started:
@@ -164,6 +207,7 @@ async def message_stream(lines):
                     "stop_reason": None, "stop_sequence": None, "usage": anthropic_usage(None)})
             if data.get("usage"):
                 usage = data["usage"]
+                usage_seen = True
             for choice in data.get("choices", []):
                 delta = choice.get("delta") or {}
                 text = delta.get("content") or delta.get("refusal")
@@ -182,6 +226,11 @@ async def message_stream(lines):
                     finish = choice["finish_reason"]
         if not started or not finish or not done:
             raise ValueError("4o upstream stream ended before completion")
+        if on_usage is not None:
+            try:
+                on_usage(usage if usage_seen else None, generation_id)
+            except Exception:
+                pass  # Diagnostics must not turn a completed response into a failure.
         reason = stop_reason(finish)
         index = 0
         if text_open:
