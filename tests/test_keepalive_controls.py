@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from openrouter_cache import sticky_session_id
+from openrouter_4o import is_4o, chat_payload
 from runtime_policy import forge_route
 
 
@@ -56,6 +57,7 @@ class KeepaliveControlTests(unittest.IsolatedAsyncioTestCase):
         )
         self.ws = SimpleNamespace(send_json=AsyncMock())
         self.scope = {
+            "is_4o": is_4o, "four_o_chat_payload": chat_payload,
             "Session": object, "WebSocket": object, "asyncio": asyncio,
             "json": json, "hashlib": hashlib,
             "OPENROUTER_RUNTIME": "openrouter", "DEVIN_RUNTIME": "devin",

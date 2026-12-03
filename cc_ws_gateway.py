@@ -37,6 +37,10 @@ import copy
 import hashlib
 import hmac
 from dataclasses import replace
+from openrouter_4o import (
+    MODEL as OPENROUTER_4O_MODEL, is_4o, chat_payload as four_o_chat_payload,
+    message_response as four_o_message_response, message_stream as four_o_message_stream,
+)
 
 from openrouter_cache import (
     DIARY_CONTEXT_BLOCK_PREFIX,
@@ -505,6 +509,8 @@ def _claude_model_id(model: str) -> str:
         canonical = value.lstrip("~")
         if canonical.endswith("[1m]"):
             canonical = canonical[:-4]
+        if canonical == OPENROUTER_4O_MODEL:
+            return OPENROUTER_4O_MODEL
         if canonical == OPENROUTER_MODEL_ID:
             return OPENROUTER_CLAUDE_MODEL
     return value
@@ -704,8 +710,8 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
     """Forward Claude Code to OpenRouter while applying the cache contract.
 
     Claude Code keeps ownership of system/tools/history construction. This
-    pass-through changes only OpenRouter routing metadata and cache-control
-    directives, so the native agent loop and transcript format stay intact.
+    Claude requests retain their native protocol; 4o requests are adapted to
+    Chat Completions. Both retain the native agent loop and transcript format.
     """
     proxy_secret = _openrouter_proxy_secret()
     supplied_secret = request.headers.get("x-g-memory-proxy-secret", "")
@@ -722,6 +728,7 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
     body = raw_body
     breakpoint_count = 0
     prepared_payload = None
+    bridge_4o = False
     request_job = _api_request_job
     gateway_session_id = _api_request_gateway_session_id
     thinking_mode = None
@@ -738,7 +745,10 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
             for suffix in ("/messages", "/chat/completions", "/responses")
         ):
             request_session = sessions.get(gateway_session_id)
+            if request_session and is_4o(request_session.model):
+                payload["model"] = OPENROUTER_4O_MODEL
             if (request_session
+                    and not is_4o(payload.get("model"))
                     and getattr(request_session, "api_adaptive_thinking", False)):
                 changed, old_thinking_mode = apply_adaptive_thinking(
                     payload, request_session.effort
@@ -752,6 +762,9 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
                         effort=request_session.effort,
                         job=request_job,
                     )
+            if is_4o(payload.get("model")):
+                payload.pop("thinking", None)
+                payload.pop("output_config", None)
             request_cache_config = replace(
                 OPENROUTER_CACHE_CONFIG, session_id=sticky_id,
             )
@@ -779,7 +792,14 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
             if isinstance(output_config, dict):
                 effective_effort = output_config.get("effort")
             prepared_payload = payload
-            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            bridge_4o = is_4o(payload.get("model")) and upstream_path.rstrip("/").endswith("/messages")
+            try:
+                wire_payload = four_o_chat_payload(payload) if bridge_4o else payload
+            except (ValueError, KeyError, TypeError) as exc:
+                return JSONResponse({"type": "error", "error": {
+                    "type": "invalid_request_error", "message": str(exc),
+                }}, status_code=400)
+            body = json.dumps(wire_payload, ensure_ascii=False, separators=(",", ":")).encode()
 
     headers = {
         name: value
@@ -795,8 +815,13 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
     headers.setdefault("x-title", os.getenv("OPENROUTER_APP_TITLE", "G-memory"))
 
     query = request.url.query
+    wire_path = "v1/chat/completions" if bridge_4o else upstream_path.lstrip('/')
+    if bridge_4o:
+        headers.pop("anthropic-beta", None)
+        headers.pop("anthropic-version", None)
+        query = ""
     upstream_url = (
-        f"{OPENROUTER_CACHE_CONFIG.upstream_base_url}/{upstream_path.lstrip('/')}"
+        f"{OPENROUTER_CACHE_CONFIG.upstream_base_url}/{wire_path}"
         + (f"?{query}" if query else "")
     )
     request_started_at = time_mod.time()
@@ -829,6 +854,8 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
         level="info" if upstream.status_code < 400 else "error",
         status=upstream.status_code,
         upstream_path=upstream_path,
+        wire_path=wire_path,
+        model=prepared_payload.get("model") if prepared_payload else None,
         sticky_session_id=sticky_id,
         job=request_job,
         thinking_mode=thinking_mode,
@@ -864,8 +891,12 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
 
     async def _stream_upstream():
         try:
-            async for chunk in upstream.aiter_raw():
-                yield chunk
+            if bridge_4o and upstream.status_code < 400:
+                async for chunk in four_o_message_stream(upstream.aiter_lines()):
+                    yield chunk
+            else:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
         finally:
             await upstream.aclose()
             await client.aclose()
@@ -874,10 +905,24 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
         log.info(
             "OpenRouter cache request: session=%s ttl=%s breakpoints=%s provider=%s",
             sticky_id,
-            OPENROUTER_CACHE_CONFIG.ttl,
+            "automatic (local KAL markers only)" if bridge_4o else OPENROUTER_CACHE_CONFIG.ttl,
             breakpoint_count,
-            ",".join(OPENROUTER_CACHE_CONFIG.provider_only) or "router-default",
+            "openai" if bridge_4o else (",".join(OPENROUTER_CACHE_CONFIG.provider_only) or "router-default"),
         )
+    if bridge_4o and upstream.status_code < 400:
+        if not prepared_payload.get("stream"):
+            try:
+                data = json.loads(await upstream.aread())
+                return JSONResponse(four_o_message_response(data))
+            except (ValueError, KeyError, TypeError) as exc:
+                return JSONResponse({"type": "error", "error": {
+                    "type": "api_error", "message": str(exc),
+                }}, status_code=502)
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+        # The body is translated, so upstream encoding/length headers no longer apply.
+        response_headers = {"content-type": "text/event-stream", "cache-control": "no-cache"}
     return StreamingResponse(
         _stream_upstream(),
         status_code=upstream.status_code,
@@ -980,8 +1025,13 @@ async def run_api_cache_keepalive(session: "Session") -> dict:
     ))
     headers.setdefault("x-title", os.getenv("OPENROUTER_APP_TITLE", "G-memory"))
     path = str(snapshot.get("upstream_path") or "v1/messages").lstrip("/")
+    if is_4o(payload.get("model")):
+        payload = four_o_chat_payload(payload)
+        path = "v1/chat/completions"
+        headers.pop("anthropic-beta", None)
+        headers.pop("anthropic-version", None)
     url = f"{OPENROUTER_CACHE_CONFIG.upstream_base_url}/{path}"
-    if snapshot.get("query"):
+    if snapshot.get("query") and not is_4o(payload.get("model")):
         url += "?" + str(snapshot["query"])
     started_at = time_mod.time()
     try:
@@ -1096,7 +1146,8 @@ async def run_api_cache_keepalive(session: "Session") -> dict:
 
 def _ensure_openrouter_runtime_config(settings: dict | None = None,
                                       permissions: dict | None = None,
-                                      hooks: dict | None = None) -> Path:
+                                      hooks: dict | None = None,
+                                      model: str = "") -> Path:
     """Write an isolated, 0600 Claude profile for the API channel.
 
     The key lives only in the VPS runtime profile, never in this repository or
@@ -1150,23 +1201,30 @@ def _ensure_openrouter_runtime_config(settings: dict | None = None,
             OPENROUTER_CACHE_CONFIG.session_id,
             _openrouter_proxy_secret(),
         ),
-        "ENABLE_TOOL_SEARCH": "true",
+        # 4o uses ordinary function schemas; Claude's deferred tool search
+        # protocol is unavailable there. MCP tools are loaded eagerly instead.
+        "ENABLE_TOOL_SEARCH": "false" if is_4o(model) else "true",
         "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
         "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT": "1",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         # Session rotation owns compression. Keep raw dialogue intact until the
         # 70-turn boundary instead of letting CC summarize mid-session.
         "DISABLE_AUTO_COMPACT": "1",
-        "ANTHROPIC_DEFAULT_OPUS_MODEL": OPENROUTER_CLAUDE_MODEL,
-        "CLAUDE_CODE_SUBAGENT_MODEL": OPENROUTER_CLAUDE_MODEL,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": OPENROUTER_4O_MODEL if is_4o(model) else OPENROUTER_CLAUDE_MODEL,
+        "CLAUDE_CODE_SUBAGENT_MODEL": OPENROUTER_4O_MODEL if is_4o(model) else OPENROUTER_CLAUDE_MODEL,
     }
     api_settings["showThinkingSummaries"] = True
+    for role in ("ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+        if is_4o(model):
+            api_settings["env"][role] = OPENROUTER_4O_MODEL
+        elif api_settings["env"].get(role) == OPENROUTER_4O_MODEL:
+            api_settings["env"].pop(role)
     api_settings["precomputeCompactionEnabled"] = False
     api_settings["mcpServers"] = api_servers
     api_settings["permissions"] = {
         **api_settings.get("permissions", {}),
         "allow": api_allow,
-        "deny": SHARED_DENY_TOOLS,
+        "deny": DENY_TOOLS if is_4o(model) else SHARED_DENY_TOOLS,
     }
     api_settings["hooks"] = hooks if hooks is not None else project_settings.get("hooks", {})
 
@@ -1688,7 +1746,11 @@ def _cache_hit_rate(usage: dict) -> float:
     return (usage.get("cache_read_input_tokens", 0) or 0) * 100.0 / input_total
 
 
-def _estimate_openrouter_cost(usage: dict) -> float:
+def _estimate_openrouter_cost(usage: dict, model: str = "") -> float:
+    if is_4o(model):
+        return ((usage.get("input_tokens", 0) or 0) * 2.5
+                + (usage.get("output_tokens", 0) or 0) * 10
+                + (usage.get("cache_read_input_tokens", 0) or 0) * 1.25) / 1_000_000
     per_million = (
         (usage.get("input_tokens", 0) or 0) * OPENROUTER_INPUT_PER_M
         + (usage.get("output_tokens", 0) or 0) * OPENROUTER_OUTPUT_PER_M
@@ -1700,6 +1762,8 @@ def _estimate_openrouter_cost(usage: dict) -> float:
 
 def _resolve_turn_cost(session, usage: dict, reported_cost: float) -> float:
     """Prefer transcript cost; estimate only for the OpenRouter profile."""
+    if is_4o(session.model):
+        return _estimate_openrouter_cost(usage, session.model)
     if reported_cost and reported_cost > 0:
         return reported_cost
     if getattr(session, "runtime", _runtime_for_model(session.model)) == OPENROUTER_RUNTIME:
@@ -1753,7 +1817,7 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
         "cache_hit_rate": round(_cache_hit_rate(turn_usage), 1),
         "cost_estimated": runtime == OPENROUTER_RUNTIME,
         "context_window": (
-            session.devin_context_window if is_devin else 200_000
+            session.devin_context_window if is_devin else (128_000 if is_4o(session.model) else 200_000)
         ),
         "session_usage": {
             "total_input": session.total_input,
@@ -5947,11 +6011,12 @@ async def tmux_start(model: str = "claude-sonnet-4-6", resume_id: str = None,
     if runtime == OPENROUTER_RUNTIME:
         # Preflight before touching tmux.  The API key is written to a private
         # settings file, never placed in argv where `ps` could expose it.
-        _ensure_openrouter_runtime_config()
+        _ensure_openrouter_runtime_config(model=model)
 
     cli_args = [
         "claude", "--dangerously-skip-permissions", "--verbose",
-        "--system-prompt", CUSTOM_SYSTEM_PROMPT,
+        "--system-prompt", (CUSTOM_SYSTEM_PROMPT.replace("基于Anthropic的Claude AI", "基于OpenAI的GPT-4o")
+                            if is_4o(model) else CUSTOM_SYSTEM_PROMPT),
         "--model", actual_model,
     ]
     if runtime == OPENROUTER_RUNTIME:
@@ -6091,7 +6156,7 @@ async def restart_cc_for_session(session: "Session", ws=None):
     # Validate/write the API profile before killing a healthy subscription
     # tmux, so a missing key is a reversible frontend error.
     if target_runtime == OPENROUTER_RUNTIME:
-        _ensure_openrouter_runtime_config()
+        _ensure_openrouter_runtime_config(model=session.model)
 
     await tmux_stop()
     await asyncio.sleep(2)
@@ -8350,6 +8415,7 @@ async def websocket_endpoint(ws: WebSocket):
             elif event == "config:model":
                 model = data.get("model", "")
                 if model:
+                    previous_model = current_session.model if current_session else ""
                     target_runtime = _runtime_for_model(model)
                     if (current_session and session_route_change_locked(
                             current_session.runtime,
@@ -8365,6 +8431,16 @@ async def websocket_endpoint(ws: WebSocket):
                         continue
                     pending_model = model
                     if current_session:
+                        if is_4o(previous_model) != is_4o(model):
+                            # A snapshot belongs to one model's cache. Never
+                            # send an old Opus heartbeat after selecting 4o.
+                            _api_keepalive_snapshots.pop((current_session.id, False), None)
+                            _api_keepalive_snapshots.pop((current_session.id, True), None)
+                            state = _api_scheduler_state()
+                            if state.get("gateway_session_id") == current_session.id:
+                                state["keepalive_revision"] += 1
+                                state["last_api_request_at"] = 0.0
+                                save_peb_state()
                         current_session.model = model
                         current_session.runtime = target_runtime
                         if (current_session.turn_count == 0
@@ -8387,7 +8463,10 @@ async def websocket_endpoint(ws: WebSocket):
                     if (await tmux_is_running() and owns_tmux
                             and current_session.runtime == _active_runtime):
                         async with _tmux_send_lock:
-                            await tmux_switch_model(model)
+                            if is_4o(previous_model) != is_4o(model):
+                                await restart_cc_for_session(current_session, ws)
+                            else:
+                                await tmux_switch_model(model)
                     log.info(f"Model → {model} (runtime={_runtime_for_model(model)})")
 
             elif event == "config:effort":
