@@ -34,3 +34,31 @@ calls, tool results and images, usage accounting, truncated/error streams,
 KAL payload translation, existing diary/KAL regression tests, and frontend
 model routing. Real OR/Claude Code/MCP integration requires a VPS smoke test;
 passing unit tests does not establish live provider availability.
+
+## Diagnosing a zero cache rate
+
+The 4o wire adapter removes only `x-anthropic-billing-header:` lines from
+system content. Some Claude Code versions rotate a nonce there on each request,
+which can invalidate third-party prefix caches. Persona text, tools, messages,
+local KAL snapshots and the native Opus route remain unchanged.
+
+`logs/api_scheduler.jsonl` includes two markers for normal 4o calls:
+
+- `OR_4O_CACHE_REQUEST`: original/normalized system hashes, tools hash, first
+  message hash and number of removed billing-header lines. No prompt text.
+- `OR_4O_CACHE_USAGE`: generation ID, raw upstream prompt/cached token counts,
+  whether usage/cache fields were present, and the cache-read count forwarded
+  to Claude Code. No credentials or conversation text.
+
+After deployment, send two messages in the same 4o session within a minute,
+wait for each reply to finish, then run:
+
+```bash
+grep 'OR_4O_CACHE_' /opt/G-memory-mcp/logs/api_scheduler.jsonl | tail -n 12
+```
+
+An upstream `cached_tokens > 0` with a frontend zero points to downstream usage
+parsing. An upstream zero with stable system/tools/first-message hashes requires
+further provider/routing investigation. Hash changes identify which prefix
+component changed; the hashes alone don't prove cache eligibility. Removing a
+billing header is a targeted mitigation, not proof it caused a particular miss.

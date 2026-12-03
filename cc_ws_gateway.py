@@ -41,6 +41,7 @@ from dataclasses import replace
 from openrouter_4o import (
     MODEL as OPENROUTER_4O_MODEL, is_4o, chat_payload as four_o_chat_payload,
     message_response as four_o_message_response, message_stream as four_o_message_stream,
+    cache_diagnostics as four_o_cache_diagnostics,
 )
 
 from openrouter_cache import (
@@ -801,6 +802,10 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
                     "type": "invalid_request_error", "message": str(exc),
                 }}, status_code=400)
             body = json.dumps(wire_payload, ensure_ascii=False, separators=(",", ":")).encode()
+            if bridge_4o:
+                api_diag("OR_4O_CACHE_REQUEST", gateway_session_id=gateway_session_id,
+                         sticky_session_id=sticky_id, job=request_job,
+                         **four_o_cache_diagnostics(payload, wire_payload))
 
     headers = {
         name: value
@@ -890,10 +895,25 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
             if not verifying_forge and _api_request_gateway_session_id == gateway_session_id:
                 _record_api_request_success(sticky_id, request_started_at, job=request_job)
 
+    def _report_4o_usage(usage, generation_id):
+        raw = usage if isinstance(usage, dict) else {}
+        details = raw.get("prompt_tokens_details") or {}
+        if not isinstance(details, dict):
+            details = {}
+        api_diag("OR_4O_CACHE_USAGE", gateway_session_id=gateway_session_id,
+                 sticky_session_id=sticky_id, job=request_job, generation_id=generation_id,
+                 usage_present=isinstance(usage, dict),
+                 cached_tokens_present="cached_tokens" in details,
+                 prompt_tokens=raw.get("prompt_tokens"),
+                 cached_tokens=details.get("cached_tokens"),
+                 forwarded_cache_read_tokens=(
+                     details.get("cached_tokens", 0) or 0),
+                 completion_tokens=raw.get("completion_tokens"), cost=raw.get("cost"))
+
     async def _stream_upstream():
         try:
             if bridge_4o and upstream.status_code < 400:
-                async for chunk in four_o_message_stream(upstream.aiter_lines()):
+                async for chunk in four_o_message_stream(upstream.aiter_lines(), on_usage=_report_4o_usage):
                     yield chunk
             else:
                 async for chunk in upstream.aiter_raw():
@@ -914,6 +934,7 @@ async def openrouter_cache_proxy(upstream_path: str, request: Request):
         if not prepared_payload.get("stream"):
             try:
                 data = json.loads(await upstream.aread())
+                _report_4o_usage(data.get("usage"), data.get("id"))
                 return JSONResponse(four_o_message_response(data))
             except (ValueError, KeyError, TypeError) as exc:
                 return JSONResponse({"type": "error", "error": {
