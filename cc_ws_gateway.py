@@ -2422,6 +2422,39 @@ def _build_diary_checkpoint_prompt(start_house: int, end_house: int,
     )
 
 
+def _diary_written_time(item: dict, history: dict) -> datetime | None:
+    """Original checkpoint reply time in UTC+8, including legacy/recovered items."""
+    messages = history.get("messages", [])
+    reply_idx = int(item.get("end_house", 0)) + 1
+    reply = messages[reply_idx] if 0 <= reply_idx < len(messages) else {}
+    reply_time = reply.get("timestamp") if reply.get("role") == "assistant" else None
+    for value in (item.get("written_at"), reply_time, item.get("created_at"), item.get("date")):
+        if not value:
+            continue
+        try:
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=SGT)
+            return stamp.astimezone(SGT)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _session_diary_date(session_id: str) -> str:
+    """Anchor every archive from this session to its first checkpoint's day."""
+    history = load_history(session_id)
+    segments = _diary_segments_for_session(session_id, include_archived=True)
+    # An edited/deleted first panel entry still has its original #42 reply in
+    # chat_history. A later selection or archive cannot move the session's day.
+    first = next((item for item in segments if int(item.get("start_house", 0)) == 1),
+                 {"end_house": DIARY_SEGMENT_MESSAGES})
+    stamp = _diary_written_time(first, history)
+    if stamp is None and segments:
+        stamp = _diary_written_time(segments[0], history)
+    return stamp.strftime("%Y-%m-%d") if stamp else ""
+
+
 def _store_diary_segment(session_id: str, start_house: int, end_house: int,
                          content: str, *, capture_mode: str = "marker") -> dict | None:
     content = content.strip()
@@ -2445,14 +2478,17 @@ def _store_diary_segment(session_id: str, start_house: int, end_house: int,
                 if 0 <= start_idx < len(history) else "")
     end_ts = (history[end_idx].get("timestamp", "")
               if 0 <= end_idx < len(history) else "")
+    written = _diary_written_time(
+        {"end_house": end_house, "created_at": now.isoformat()}, {"messages": history})
     item = {
         "id": f"diary_{session_id}_{start_house}_{end_house}",
         "kind": "diary_segment",
         "content": content,
         "source_session": session_id,
         "captured_session": session_id,
-        "date": now.strftime("%Y-%m-%d"),
+        "date": written.strftime("%Y-%m-%d"),
         "created_at": now.isoformat(),
+        "written_at": written.isoformat(),
         "start_house": start_house,
         "end_house": end_house,
         "start_time": start_ts,
@@ -2575,12 +2611,15 @@ async def _archive_diary_segments(session_id: str) -> dict:
     first = int(segments[0].get("start_house", 0))
     last = int(segments[-1].get("end_house", 0))
     title = f"对话日记 #{first}-#{last}"
+    diary_date = _session_diary_date(session_id)
+    if not diary_date:
+        return {"ok": False, "count": 0, "error": "无法确定首篇日记的写入日期，未归档"}
     try:
         async with httpx.AsyncClient(timeout=20, verify=False) as client:
             resp = await client.post(
                 f"{ADMIN_API}/admin/diary",
                 headers={"x-secret": PALACE_SECRET},
-                json={"title": title, "content": content, "mood": ""},
+                json={"title": title, "content": content, "mood": "", "date": diary_date},
             )
         if resp.status_code != 200:
             return {"ok": False, "count": 0,
