@@ -231,6 +231,14 @@ DIARY_SEGMENT_MESSAGES = 40
 _DIARY_SEGMENT_RE = re.compile(
     r'<!--diary-segment:#(\d+)-#(\d+)\s*\n([\s\S]*?)-->'
 )
+# A checkpoint diary occupies the reply tail. Its closing delimiter is optional;
+# accept the common hyphen/space/underscore spellings and a missing range too.
+_DIARY_TAIL_RE = re.compile(
+    r'(?:<!--[ \t]*|^[ \t]*[\[<]?[ \t]*)diary[-_ \t]+segment\b'
+    r'[ \t]*[:：]?[ \t]*(?:#?\d+[ \t]*[-–—][ \t]*#?\d+)?'
+    r'[ \t]*[\]>]?[ \t]*\r?\n?([\s\S]*)\Z',
+    re.IGNORECASE | re.MULTILINE,
+)
 _DIARY_CHECKPOINT_INJECTION_RE = re.compile(
     r'\[diary-checkpoint\][\s\S]*?\[/diary-checkpoint\]\s*'
 )
@@ -1619,7 +1627,12 @@ class TranscriptTailer:
                     # streaming; the generic regex only hides complete markers.
                     display_src = text
                     marker_start = '<!--diary-segment:'
-                    if getattr(self, '_diary_marker_stream_open', False):
+                    if self.session.runtime == OPENROUTER_RUNTIME:
+                        diary_tail = _DIARY_TAIL_RE.search(self.session._current_text)
+                        if diary_tail:
+                            previous_length = len(self.session._current_text) - len(text)
+                            display_src = text[:max(0, diary_tail.start() - previous_length)]
+                    elif getattr(self, '_diary_marker_stream_open', False):
                         if '-->' in display_src:
                             display_src = display_src.split('-->', 1)[1]
                             self._diary_marker_stream_open = False
@@ -2365,7 +2378,7 @@ def _find_due_diary_range(session_id: str, current_house: int,
     successfully stored range.
     """
     if not retry_missing:
-        # Devin prompts once at #41, #81, ... (dialogue rounds 21, 41, ...).
+        # Devin/OpenRouter prompt once at #41, #81, ... (rounds 21, 41, ...).
         # No stored completion check or retry on subsequent messages.
         end = current_house - 1
         if end > 0 and end % DIARY_SEGMENT_MESSAGES == 0:
@@ -2410,7 +2423,7 @@ def _build_diary_checkpoint_prompt(start_house: int, end_house: int,
 
 
 def _store_diary_segment(session_id: str, start_house: int, end_house: int,
-                         content: str) -> dict | None:
+                         content: str, *, capture_mode: str = "marker") -> dict | None:
     content = content.strip()
     if not content or end_house < start_house:
         return None
@@ -2445,11 +2458,64 @@ def _store_diary_segment(session_id: str, start_house: int, end_house: int,
         "start_time": start_ts,
         "end_time": end_ts,
         "archived": False,
+        "capture_mode": capture_mode,
     }
     items.append(item)
     save_context_store(store)
     log.info(f"Diary segment stored: {session_id} #{start_house}-#{end_house}")
     return item
+
+
+def _capture_openrouter_diary(session_id: str, diary_range: tuple[int, int] | None,
+                              text: str) -> tuple[str, int]:
+    """Persist this checkpoint's tail, or its entire reply, before any raw cut.
+
+    Only a range actually requested by the gateway may trigger capture. Never
+    trust model-generated range numbers to decide which conversation to remove.
+    A fallback stays visible: it is also the normal answer to Jeoi's message.
+    """
+    if not diary_range or not text.strip():
+        return text, 0
+    match = _DIARY_TAIL_RE.search(text)
+    body = match.group(1).strip() if match else ""
+    # Remove delimiter debris, not everything after the final sentence mark:
+    # quotes, emoji and an unpunctuated final sentence are diary content too.
+    body = re.sub(r'(?:\s*(?:-->|--|>|\]|```))+$', '', body).strip()
+    mode = "marker_tail" if body else "full_reply"
+    content = body if body else text.strip()
+    start_house, end_house = diary_range
+    item = _store_diary_segment(
+        session_id, start_house, end_house, content, capture_mode=mode)
+    if not item:
+        return text, 0
+    log.info("Diary checkpoint captured: %s #%s-#%s mode=%s",
+             session_id, start_house, end_house, mode)
+    visible = text[:match.start()].rstrip() if body else text
+    return visible, end_house
+
+
+def _recover_openrouter_diaries(session_id: str) -> int:
+    """Recover missed checkpoint replies from chat history without asking again.
+
+    This also repairs pre-upgrade malformed diaries: #42 is round 21's answer,
+    #82 is round 41's answer, etc. Never substitute the preceding round's reply.
+    """
+    messages = load_history(session_id).get("messages", [])
+    done = {(int(item["start_house"]), int(item["end_house"]))
+            for item in _diary_segments_for_session(session_id, include_archived=True)}
+    recovered_end = 0
+    for end_house in range(DIARY_SEGMENT_MESSAGES, len(messages) - 1, DIARY_SEGMENT_MESSAGES):
+        diary_range = (end_house - DIARY_SEGMENT_MESSAGES + 1, end_house)
+        if diary_range in done:
+            continue
+        request, reply = messages[end_house:end_house + 2]
+        if (request.get("role") != "user" or reply.get("role") != "assistant"
+                or request.get("source") == "voice_call"):
+            continue
+        _, captured_end = _capture_openrouter_diary(
+            session_id, diary_range, reply.get("content") or "")
+        recovered_end = max(recovered_end, captured_end)
+    return recovered_end
 
 
 def _diary_context_prefix(segments: list[dict]) -> str:
@@ -3854,6 +3920,15 @@ async def _compact_cc_with_diary(session: "Session", end_house: int) -> dict:
         session.id, include_archived=True)
     segments = [item for item in segments
                 if int(item.get("end_house", 0)) <= end_house]
+    # A skipped/empty checkpoint must never be silently discarded by a later
+    # successful checkpoint. Save later diaries, but retain raw text on a gap.
+    covered = 0
+    for item in sorted(segments, key=lambda entry: int(entry["start_house"])):
+        if not item.get("content", "").strip() or int(item["start_house"]) > covered + 1:
+            return {"error": "日记摘要范围不连续，已保留原 transcript"}
+        covered = max(covered, int(item["end_house"]))
+    if covered < end_house:
+        return {"error": "日记摘要未覆盖待替换的原文，已保留原 transcript"}
     is_openrouter = session.runtime == OPENROUTER_RUNTIME
     blocks = _diary_context_blocks(segments) if is_openrouter else None
     prefix = "" if is_openrouter else _diary_context_prefix(segments)
@@ -8310,7 +8385,8 @@ async def websocket_endpoint(ws: WebSocket):
                 diary_prompt = ""
                 devin_diary = current_session.runtime == DEVIN_RUNTIME
                 diary_due = _find_due_diary_range(
-                    current_session.id, current_house, retry_missing=not devin_diary)
+                    current_session.id, current_house,
+                    retry_missing=current_session.runtime not in (DEVIN_RUNTIME, OPENROUTER_RUNTIME))
                 if diary_due and not call_mode:
                     diary_prompt = _build_diary_checkpoint_prompt(*diary_due, devin=devin_diary)
                     log.info(f"Diary checkpoint injected: {current_session.id} "
@@ -8481,7 +8557,8 @@ async def websocket_endpoint(ws: WebSocket):
                         log.warning(f"Desire engine error: {e}")
 
                 _chat_succeeded = await run_agent_chat(
-                    cli_message, current_session, ws
+                    cli_message, current_session, ws,
+                    diary_range=diary_due if diary_prompt else None,
                 )
                 if _chat_succeeded and _desire_key:
                     if _desire_key == "libido" and not _msg_is_libido:
@@ -9126,10 +9203,11 @@ async def websocket_endpoint(ws: WebSocket):
 #  AGENT BACKENDS
 # ══════════════════════════════════════════════
 
-async def run_agent_chat(message: str, session: Session, ws: WebSocket):
+async def run_agent_chat(message: str, session: Session, ws: WebSocket,
+                         *, diary_range: tuple[int, int] | None = None):
     if session.runtime == DEVIN_RUNTIME:
         return await run_devin(message, session, ws)
-    return await run_claude(message, session, ws)
+    return await run_claude(message, session, ws, diary_range=diary_range)
 
 
 async def run_devin(message: str, session: Session, ws: WebSocket):
@@ -9419,7 +9497,8 @@ async def run_devin(message: str, session: Session, ws: WebSocket):
 #  CLAUDE CLI (via tmux)
 # ══════════════════════════════════════════════
 
-async def run_claude(message: str, session: Session, ws: WebSocket):
+async def run_claude(message: str, session: Session, ws: WebSocket,
+                     *, diary_range: tuple[int, int] | None = None):
     """Send message to CC CLI via tmux and stream reply via transcript."""
     global _user_msg_active
     _user_msg_active = True
@@ -9486,7 +9565,13 @@ async def run_claude(message: str, session: Session, ws: WebSocket):
         # once persisted, the exact completed raw range may be compacted out of
         # CC while gateway chat_history (and therefore #N) stays unchanged.
         diary_compact_end = 0
-        if session._current_text:
+        if session.runtime == OPENROUTER_RUNTIME:
+            session._current_text, diary_compact_end = _capture_openrouter_diary(
+                session.id, diary_range, session._current_text)
+            if not session._in_call:
+                diary_compact_end = max(
+                    diary_compact_end, _recover_openrouter_diaries(session.id))
+        elif session._current_text:
             for m in _DIARY_SEGMENT_RE.finditer(session._current_text):
                 start_house, end_house = int(m.group(1)), int(m.group(2))
                 item = _store_diary_segment(
@@ -9596,7 +9681,7 @@ async def run_claude(message: str, session: Session, ws: WebSocket):
 
         _reply_source = "voice_call" if session._in_call else None
 
-        if session._current_text or session._current_thinking:
+        if session._current_text or session._current_thinking or diary_compact_end:
             usage_meta = (_message_usage_meta(session, turn_usage, turn_cost)
                           if any(turn_usage.values()) else None)
             append_message(
@@ -9667,6 +9752,7 @@ async def run_claude(message: str, session: Session, ws: WebSocket):
 
         completed_chat_turn = bool(
             session._current_text or session._current_thinking or voice_messages
+            or diary_compact_end
         )
         if completed_chat_turn:
             session.turn_count += 1
