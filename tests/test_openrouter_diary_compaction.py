@@ -205,6 +205,34 @@ class OpenRouterDiaryCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", result)
         self.assertEqual(path.read_bytes(), original)
 
+    async def test_full_reply_fallback_replaces_old_raw_and_keeps_current_round(self):
+        reply = "ROUND_21_REPLY_WITH_UNMARKED_DIARY"
+        events = self.inherited() + self.dialogue(1, 43)
+        events[-1]["message"]["content"] = reply
+        self.write(events)
+        result = await self.compact(40, [{
+            "start_house": 1, "end_house": 40, "content": reply,
+            "capture_mode": "full_reply",
+        }])
+        blocks = result[len(self.inherited())]["message"]["content"]
+        self.assertIn(reply, blocks[1]["text"])
+        self.assertNotIn("RAW_USER_1_END", json.dumps(result))
+        self.assertIn("RAW_USER_41_END", json.dumps(result))
+        self.assertEqual(result[-1]["message"]["content"], reply)
+
+    async def test_later_diary_cannot_drop_a_missing_or_empty_earlier_checkpoint(self):
+        for earlier in ([], [{"start_house": 1, "end_house": 40, "content": ""}]):
+            with self.subTest(earlier=earlier):
+                path = self.write(self.inherited() + self.dialogue(1, 83))
+                original = path.read_bytes()
+                self.scope["_diary_segments_for_session"].return_value = earlier + [
+                    {"start_house": 41, "end_house": 80, "content": "LATER_DIARY"},
+                ]
+                result = await self.scope["_compact_cc_with_diary"](self.session, 80)
+                self.assertIn("error", result)
+                self.assertEqual(path.read_bytes(), original)
+                self.scope["tmux_is_running"].assert_not_awaited()
+
     def test_new_window_still_bundles_panel_diaries_into_one_text(self):
         self.write(self.dialogue(1, 5))
         result = self.scope["forge_session"](
