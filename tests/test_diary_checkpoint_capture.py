@@ -19,6 +19,7 @@ class DiaryCheckpointCaptureTests(unittest.TestCase):
             "_capture_openrouter_diary", "_store_diary_segment",
             "_find_due_diary_range", "_diary_segments_for_session",
             "_recover_openrouter_diaries",
+            "_diary_written_time",
         }
         constants = {"_DIARY_TAIL_RE", "DIARY_SEGMENT_MESSAGES"}
         tree = ast.parse(GATEWAY_PATH.read_text(encoding="utf-8"))

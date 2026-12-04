@@ -1665,20 +1665,26 @@ class AdminDiaryCreate(BaseModel):
     title: str
     content: str
     mood: str = ""
+    date: str = ""
 
 
 @app.post("/admin/diary")
 async def admin_create_diary(payload: AdminDiaryCreate):
     now = datetime.now(SGT)
-    today = now.strftime("%Y-%m-%d")
+    diary_date = payload.date or now.strftime("%Y-%m-%d")
+    try:
+        if datetime.strptime(diary_date, "%Y-%m-%d").strftime("%Y-%m-%d") != diary_date:
+            raise ValueError("non-canonical date")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日记日期必须是有效的 YYYY-MM-DD 日期")
     time_str = now.strftime("%H-%M")
     safe_title = payload.title.replace("/", "_").replace(" ", "_")
-    filename = f"{today}_{time_str}_{safe_title}.md"
+    filename = f"{diary_date}_{time_str}_{safe_title}.md"
     import os
     os.makedirs("./claude_diary", exist_ok=True)
     mood = payload.mood or chr(8212)
     nl = chr(10)
-    text = f"# {payload.title}{nl}> 日期：{today} {time_str.replace(chr(45), chr(58))} | 心情：{mood}{nl}{nl}{payload.content}{nl}"
+    text = f"# {payload.title}{nl}> 日期：{diary_date} {time_str.replace(chr(45), chr(58))} | 心情：{mood}{nl}{nl}{payload.content}{nl}"
     with open(f"./claude_diary/{filename}", "w", encoding="utf-8") as f:
         f.write(text)
     return {"status": "ok", "filename": filename}

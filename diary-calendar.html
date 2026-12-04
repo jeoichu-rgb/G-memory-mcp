@@ -438,11 +438,12 @@ async function createDiary(){
   const title=document.getElementById('nd-title').value.trim();
   const content=document.getElementById('nd-content').value.trim();
   const mood=document.getElementById('nd-mood').value.trim();
+  const date=selDate||todayStr();
   const st=document.getElementById('nd-st');
   if(!title||!content){st.textContent='标题和内容不能为空';st.className='dc-st err';return;}
   st.textContent='写入中…';st.className='dc-st';
   try{
-    const r=await fetch(`${API_BASE}/admin/diary`,{method:'POST',headers:hdr(),body:JSON.stringify({title,content,mood})});
+    const r=await fetch(`${API_BASE}/admin/diary`,{method:'POST',headers:hdr(),body:JSON.stringify({title,content,mood,date})});
     const d=await r.json();
     if(d.status==='ok'){
       st.textContent='已写下 ✓';st.className='dc-st ok';
