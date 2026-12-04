@@ -7,6 +7,7 @@ sent to GPT-4o: its upstream cache is automatic, with no configurable 1h TTL.
 import copy
 import hashlib
 import json
+import os
 import uuid
 from collections import OrderedDict
 
@@ -191,6 +192,16 @@ def chat_payload(payload):
     for key in ("temperature", "top_p", "session_id"):
         if key in payload:
             out[key] = payload[key]
+    # An explicit route-specific setting overrides the incoming sampling value.
+    temperature = os.getenv("OPENROUTER_4O_TEMPERATURE", "").strip()
+    if temperature:
+        try:
+            value = float(temperature)
+        except ValueError as exc:
+            raise ValueError("OPENROUTER_4O_TEMPERATURE must be a number from 0 to 2") from exc
+        if not 0 <= value <= 2:
+            raise ValueError("OPENROUTER_4O_TEMPERATURE must be a number from 0 to 2")
+        out["temperature"] = value
     if payload.get("stop_sequences"):
         out["stop"] = payload["stop_sequences"]
     out["provider"] = {"only": ["openai"], "allow_fallbacks": False}
