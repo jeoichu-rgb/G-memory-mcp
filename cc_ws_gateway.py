@@ -30,7 +30,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import sys
 import httpx
+from thunder_gpu import CONTEXT_TOKENS as THUNDER_CONTEXT_TOKENS, MODEL_ID as THUNDER_MODEL_ID
+from thunder_gpu import MODEL_ROUTE as THUNDER_MODEL_ROUTE, ThunderGPU
 import time as time_mod
 import re
 import random
@@ -164,6 +167,10 @@ TG_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "6830267835")
 HISTORY_DIR = Path(CC_CWD) / "chat_history"
 HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+_thunder = ThunderGPU(Path(os.getenv("PALACE_THUNDER_STATE_DIR", str(HISTORY_DIR / ".thunder"))))
+_thunder_turn_lock = asyncio.Lock()
+_thunder_authorized_ws: set[int] = set()
+_thunder_profile_running: bool | None = None
 SGT = timezone(timedelta(hours=8))
 
 # 精简版 system prompt — 替换 CC 默认的万级 token 提示词
@@ -604,6 +611,127 @@ def _openrouter_proxy_secret() -> str:
     return hashlib.sha256(
         f"g-memory-openrouter-proxy:{key}".encode("utf-8")
     ).hexdigest()
+
+
+def _thunder_bridge_key() -> str:
+    if not _thunder.configured:
+        raise RuntimeError("尚未绑定 Thunder API")
+    return hashlib.sha256(
+        ("palace-thunder-model:" + os.environ["PALACE_THUNDER_API_TOKEN"].strip()).encode()
+    ).hexdigest()
+
+
+def _thunder_profile() -> tuple[Path, Path]:
+    key = _thunder_bridge_key()
+    OPENROUTER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    settings_path = OPENROUTER_CONFIG_DIR / "thunder-settings.json"
+    mcp_path = OPENROUTER_CONFIG_DIR / "thunder-mcp.json"
+    bridge_env = {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000/thunder-model",
+        "ANTHROPIC_AUTH_TOKEN": key, "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_CUSTOM_HEADERS": "", "ENABLE_TOOL_SEARCH": "false",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "0",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_SUBAGENT_MODEL": THUNDER_MODEL_ID,
+        **{f"ANTHROPIC_DEFAULT_{role}_MODEL": THUNDER_MODEL_ID
+           for role in ("OPUS", "SONNET", "HAIKU")},
+    }
+    payloads = (
+        (settings_path, {"env": bridge_env}),
+        (mcp_path, {"mcpServers": {"palace-search": {
+            "type": "stdio", "command": sys.executable,
+            "args": [str(Path(__file__).resolve().with_name("thunder_search_mcp.py"))],
+            "env": {"PALACE_MODEL_BRIDGE_KEY": key},
+        }}}),
+    )
+    for path, payload in payloads:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(payload, file)
+        os.chmod(path, 0o600)
+        if getpass.getuser() != CC_USER:
+            subprocess.run(["chown", f"{CC_USER}:{CC_USER}", str(path)],
+                           check=True, capture_output=True, timeout=10)
+    return settings_path, mcp_path
+
+
+def _thunder_status():
+    return {
+        "event": "thunder:status", "status": _thunder.status,
+        "authorized": True, "configured": _thunder.configured,
+        "allocated": _thunder.allocated,
+    }
+
+
+async def _broadcast_thunder_status():
+    await asyncio.gather(*(
+        socket.send_json(_thunder_status())
+        for socket, _ in list(_frontend_ws_sessions.values())
+        if id(socket) in _thunder_authorized_ws
+    ), return_exceptions=True)
+
+
+def _thunder_request_authorized(request: Request) -> bool:
+    if not _thunder.configured:
+        return False
+    key = _thunder_bridge_key()
+    supplied = request.headers.get("x-api-key") or request.headers.get("authorization", "").removeprefix("Bearer ")
+    return hmac.compare_digest(supplied, key)
+
+
+@app.post("/thunder-model/search")
+async def thunder_memory_search(request: Request):
+    if not _thunder_request_authorized(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    keyword = (await request.json()).get("keyword", "")
+    return {"report": await search_memory_for_injection(str(keyword)[:200])}
+
+
+@app.api_route("/thunder-model/v1/{endpoint}", methods=["GET", "POST"])
+async def thunder_model_proxy(endpoint: str, request: Request):
+    if not _thunder_request_authorized(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    if request.method == "GET" and endpoint == "models":
+        return {"data": [{"id": THUNDER_MODEL_ID, "type": "model",
+                          "display_name": "OmniDimen-e 27B Q8_0",
+                          "created_at": "2026-12-04T00:00:00Z"}],
+                "has_more": False, "first_id": THUNDER_MODEL_ID, "last_id": THUNDER_MODEL_ID}
+    if request.method != "POST" or endpoint not in ("messages", "messages/count_tokens"):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    session = sessions.get(_api_request_gateway_session_id)
+    if not session or session.model != THUNDER_MODEL_ROUTE or _thunder.status != "on":
+        return JSONResponse({"type": "error", "error": {
+            "type": "overloaded_error", "message": "GPU 尚未就绪",
+        }}, status_code=503)
+    payload = await request.json()
+    payload["model"] = THUNDER_MODEL_ID
+    # Keep Claude Code's search tool definitions and ordinary chat, while
+    # discarding Anthropic-only extensions not implemented by this model.
+    for key in ("context_management", "thinking", "output_config"):
+        payload.pop(key, None)
+    if endpoint == "messages":
+        payload["max_tokens"] = min(int(payload.get("max_tokens") or 4096), 8192)
+        payload["extra_params"] = {"chat_template_kwargs": {"enable_thinking": False}}
+    client = _thunder.client()
+    try:
+        upstream = await client.send(client.build_request("POST", "/v1/" + endpoint, json=payload),
+                                     stream=True)
+    except httpx.HTTPError:
+        await client.aclose()
+        return JSONResponse({"type": "error", "error": {
+            "type": "api_error", "message": "Thunder 推理服务连接失败",
+        }}, status_code=502)
+
+    async def stream():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(stream(), status_code=upstream.status_code,
+                             media_type=upstream.headers.get("content-type", "application/json"))
 
 
 def _api_scheduler_state() -> dict:
@@ -1824,6 +1952,8 @@ def _estimate_openrouter_cost(usage: dict, model: str = "") -> float:
 
 def _resolve_turn_cost(session, usage: dict, reported_cost: float) -> float:
     """Prefer transcript cost; estimate only for the OpenRouter profile."""
+    if session.model == THUNDER_MODEL_ROUTE:
+        return 0.0
     if is_4o(session.model):
         return _estimate_openrouter_cost(usage, session.model)
     if reported_cost and reported_cost > 0:
@@ -1915,7 +2045,9 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
         "cache_hit_rate": round(_cache_hit_rate(turn_usage), 1),
         "cost_estimated": runtime == OPENROUTER_RUNTIME,
         "context_window": (
-            session.devin_context_window if is_devin else (128_000 if is_4o(session.model) else 200_000)
+            session.devin_context_window if is_devin else
+            (THUNDER_CONTEXT_TOKENS if session.model == THUNDER_MODEL_ROUTE else
+             128_000 if is_4o(session.model) else 200_000)
         ),
         "session_usage": _session_usage_totals(session),
         "context_size": context_usage or turn_usage,
@@ -2172,6 +2304,7 @@ def _bind_frontend_ws(ws: WebSocket, sid: str | None) -> None:
 
 def _unregister_frontend_ws(ws: WebSocket) -> None:
     _frontend_ws_sessions.pop(id(ws), None)
+    _thunder_authorized_ws.discard(id(ws))
 
 
 async def _broadcast_session_history(
@@ -6202,8 +6335,10 @@ async def listen_together_worker():
 
 async def tmux_start(model: str = "claude-sonnet-4-6", resume_id: str = None,
                      effort: str = "medium", resume_path: Path | str | None = None):
+    global _thunder_profile_running
     runtime = _runtime_for_model(model)
     actual_model = _claude_model_id(model)
+    is_thunder = model == THUNDER_MODEL_ROUTE
     if runtime == OPENROUTER_RUNTIME:
         # Preflight before touching tmux.  The API key is written to a private
         # settings file, never placed in argv where `ps` could expose it.
@@ -6215,7 +6350,11 @@ async def tmux_start(model: str = "claude-sonnet-4-6", resume_id: str = None,
                             if is_4o(model) else CUSTOM_SYSTEM_PROMPT),
         "--model", actual_model,
     ]
-    if runtime == OPENROUTER_RUNTIME:
+    if is_thunder:
+        settings_path, mcp_path = _thunder_profile()
+        cli_args += ["--settings", str(settings_path), "--tools", "",
+                     "--strict-mcp-config", "--mcp-config", str(mcp_path)]
+    elif runtime == OPENROUTER_RUNTIME:
         if effort in ("low", "medium", "high", "xhigh", "max"):
             cli_args += ["--effort", effort]
         cli_args += ["--strict-mcp-config", "--mcp-config",
@@ -6238,6 +6377,7 @@ async def tmux_start(model: str = "claude-sonnet-4-6", resume_id: str = None,
     if rc != 0:
         raise RuntimeError(f"Claude Code tmux 启动失败（exit {rc}）")
     _set_active_runtime(runtime)
+    _thunder_profile_running = is_thunder
     # A cross-profile absolute resume forks to a new id in the target profile;
     # leave the id unknown until the tailer observes that target transcript.
     _set_tmux_cc_id(resume_id if resume_id and not resume_path else None)
@@ -7156,7 +7296,7 @@ def _set_api_request_context(session: Session | None, job: str | None = None):
 
 def _bind_api_scheduler(session: Session, real_user: bool = False):
     """Bind the scheduler to the latest genuinely used API chat."""
-    if getattr(session, "runtime", None) != OPENROUTER_RUNTIME:
+    if getattr(session, "runtime", None) != OPENROUTER_RUNTIME or session.model == THUNDER_MODEL_ROUTE:
         return
     logical_id = _logical_session_root(session)
     sticky_id = sticky_session_id(logical_id)
@@ -7262,7 +7402,10 @@ def _active_paid_scheduler_session() -> Session | None:
 
 
 def _bind_runtime_scheduler(session: Session, real_user: bool = False) -> None:
-    if session.runtime == OPENROUTER_RUNTIME:
+    if session.model == THUNDER_MODEL_ROUTE:
+        _suspend_api_scheduler()
+        _suspend_devin_scheduler()
+    elif session.runtime == OPENROUTER_RUNTIME:
         _suspend_devin_scheduler()
         _bind_api_scheduler(session, real_user=real_user)
     elif session.runtime == DEVIN_RUNTIME:
@@ -7902,6 +8045,45 @@ async def websocket_endpoint(ws: WebSocket):
 
             _ws_last_activity = time_mod.time()
             event = data.get("event", "")
+            if event.startswith("thunder:"):
+                if event == "thunder:auth":
+                    supplied = data.get("secret", "")
+                    if (PALACE_SECRET and isinstance(supplied, str)
+                            and hmac.compare_digest(supplied.encode(), PALACE_SECRET.encode())):
+                        _thunder_authorized_ws.add(id(ws))
+                    else:
+                        _thunder_authorized_ws.discard(id(ws))
+                if id(ws) not in _thunder_authorized_ws:
+                    await ws.send_json({"event": "thunder:status", "authorized": False})
+                    continue
+                if event == "thunder:toggle" and type(data.get("enabled")) is bool:
+                    selected_model = current_session.model if current_session else pending_model
+                    if selected_model != THUNDER_MODEL_ROUTE:
+                        continue
+                    enabled = data["enabled"]
+                    async with _thunder_turn_lock, _thunder.lock:
+                        _thunder.status = "starting" if enabled else "saving"
+                        await _broadcast_thunder_status()
+                        try:
+                            if enabled:
+                                await _thunder.start()
+                            else:
+                                await _thunder.stop()
+                        except Exception as exc:
+                            _thunder.status = "error"
+                            log.warning("Thunder switch failed: %s", type(exc).__name__)
+                            note = str(exc) if isinstance(exc, RuntimeError) else "GPU 操作失败，请检查 Thunder 控制台"
+                            await ws.send_json({"event": "system:error", "message": note})
+                        await _broadcast_thunder_status()
+                else:
+                    try:
+                        await _thunder.refresh_status()
+                    except (OSError, ValueError, httpx.HTTPError) as exc:
+                        log.warning("Thunder status unavailable: %s", type(exc).__name__)
+                        _thunder.status = "error"
+                    await ws.send_json(_thunder_status())
+                continue
+
             log.info(f"← {event} {json.dumps(data, ensure_ascii=False)[:200]}")
 
             if event == "session:list":
@@ -8662,7 +8844,8 @@ async def websocket_endpoint(ws: WebSocket):
                         and current_session.cc_session_id == _tmux_cc_id
                     )
                     if (await tmux_is_running() and owns_tmux
-                            and current_session.runtime == _active_runtime):
+                            and current_session.runtime == _active_runtime
+                            and THUNDER_MODEL_ROUTE not in (previous_model, model)):
                         async with _tmux_send_lock:
                             if is_4o(previous_model) != is_4o(model):
                                 await restart_cc_for_session(current_session, ws)
@@ -9244,9 +9427,35 @@ async def websocket_endpoint(ws: WebSocket):
 
 async def run_agent_chat(message: str, session: Session, ws: WebSocket,
                          *, diary_range: tuple[int, int] | None = None):
+    global _user_msg_active
+    if session.model == THUNDER_MODEL_ROUTE:
+        if id(ws) not in _thunder_authorized_ws:
+            _user_msg_active = False
+            await ws.send_json({"event": "system:error", "message": "请先登录 Palace，再使用 GPU"})
+            return False
+        async with _thunder_turn_lock:
+            try:
+                if _thunder.status != "on":
+                    await ws.send_json({"event": "system:status", "message": "正在恢复 Thunder GPU…"})
+                    _thunder.status = "starting"
+                    await _broadcast_thunder_status()
+                async with _thunder.lock:
+                    await _thunder.start()
+                    await _thunder.select_session(session.id)
+            except Exception as exc:
+                _user_msg_active = False
+                _thunder.status = "error"
+                await _broadcast_thunder_status()
+                log.warning("Thunder wake failed: %s", type(exc).__name__)
+                note = str(exc) if isinstance(exc, RuntimeError) else "Thunder 启动失败，请检查服务配置"
+                await ws.send_json({"event": "system:error", "message": note})
+                return False
+            await _broadcast_thunder_status()
+            return await run_claude(message, session, ws, diary_range=diary_range)
     if session.runtime == DEVIN_RUNTIME:
         return await run_devin(message, session, ws)
-    return await run_claude(message, session, ws, diary_range=diary_range)
+    async with _thunder_turn_lock:
+        return await run_claude(message, session, ws, diary_range=diary_range)
 
 
 async def run_devin(message: str, session: Session, ws: WebSocket):
@@ -9551,6 +9760,9 @@ async def run_claude(message: str, session: Session, ws: WebSocket,
         if not await tmux_is_running():
             need_restart = True
         else:
+            if (target_runtime == OPENROUTER_RUNTIME
+                    and _thunder_profile_running != (session.model == THUNDER_MODEL_ROUTE)):
+                need_restart = True
             if _active_runtime != target_runtime:
                 need_restart = True
             # Ask the gateway's own record of what tmux is running — NOT the
