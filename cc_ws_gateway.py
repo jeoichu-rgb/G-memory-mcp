@@ -742,7 +742,7 @@ async def thunder_model_proxy(endpoint: str, request: Request):
         payload.pop(key, None)
     if endpoint == "messages":
         payload["max_tokens"] = min(int(payload.get("max_tokens") or 4096), 8192)
-        payload["extra_params"] = {"chat_template_kwargs": {"enable_thinking": False}}
+        payload["extra_params"] = {"chat_template_kwargs": {"enable_thinking": True}}
     client = _thunder.client()
     try:
         upstream = await client.send(client.build_request("POST", "/v1/" + endpoint, json=payload),
