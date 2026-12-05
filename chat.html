@@ -2023,8 +2023,9 @@ function formatMessageUsage(source) {
     const cachePct = totalInput > 0
       ? Math.max(0, Math.min(100, Math.round(v.cacheRead / totalInput * 100)))
       : 0;
-    const approximateCost = approximateOpenRouterCost(v);
-    return `↑${fmtTokens(v.input)} · ↓${fmtTokens(v.output)} · 缓存 ${cachePct}% · 约 $${approximateCost.toFixed(4)}`;
+    const usage = `↑${fmtTokens(v.input)} · ↓${fmtTokens(v.output)} · 缓存 ${cachePct}%`;
+    if (v.model === THUNDER_MODEL || v.model === 'OmniDimen-e') return usage;
+    return `${usage} · 约 $${approximateOpenRouterCost(v).toFixed(4)}`;
   }
 
   // Preserve the existing subscription display exactly.
