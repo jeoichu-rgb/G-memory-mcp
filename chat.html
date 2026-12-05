@@ -2393,7 +2393,7 @@ function renderSessions() {
       </div>
       <div class="session-meta">
         <div class="session-time">${s.time || ''}</div>
-        <div class="session-time">${Number(s.turn_count || 0)}/${Number(s.session_max_turns || 70)}</div>
+        <div class="session-time">${Number(s.turn_count || 0)}${s.session_max_turns === 0 ? ' 轮' : '/' + Number(s.session_max_turns || 70)}</div>
         <button class="session-delete" onclick="event.stopPropagation();deleteSession('${s.id}')" title="删除">✕</button>
       </div>
     </div>

@@ -516,6 +516,10 @@ def _runtime_for_model(model: str) -> str:
     return SUBSCRIPTION_RUNTIME
 
 
+def _session_turn_limit(model: str) -> int:
+    return 0 if model == THUNDER_MODEL_ROUTE else SESSION_MAX_TURNS
+
+
 def _claude_model_id(model: str) -> str:
     """Turn a frontend route value into the model id sent to Claude Code."""
     value = (model or "claude-sonnet-4-6").strip()
@@ -633,6 +637,7 @@ def _thunder_profile() -> tuple[Path, Path]:
         "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "0",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "CLAUDE_CODE_SUBAGENT_MODEL": THUNDER_MODEL_ID,
+        "DISABLE_AUTO_COMPACT": "1",
         **{f"ANTHROPIC_DEFAULT_{role}_MODEL": THUNDER_MODEL_ID
            for role in ("OPUS", "SONNET", "HAIKU")},
     }
@@ -2053,7 +2058,7 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
         "context_size": context_usage or turn_usage,
         "compaction_count": session.compaction_count,
         "turn_count": session.turn_count,
-        "session_max_turns": SESSION_MAX_TURNS,
+        "session_max_turns": _session_turn_limit(session.model),
         "boundary_due": session.boundary_due,
     }
 
@@ -2326,7 +2331,7 @@ async def _broadcast_session_history(
         "model": session.model,
         "effort": session.effort,
         "turn_count": session.turn_count,
-        "session_max_turns": SESSION_MAX_TURNS,
+        "session_max_turns": _session_turn_limit(session.model),
         "boundary_due": session.boundary_due,
     }
     stale: list[int] = []
@@ -2420,7 +2425,8 @@ def load_all_sessions() -> list["Session"]:
                 meta.get("forge_context_injected", False)
             )
             session.turn_count = int(meta.get("turn_count", 0) or 0)
-            session.boundary_due = bool(meta.get("boundary_due", False))
+            session.boundary_due = bool(_session_turn_limit(session.model)
+                                        and meta.get("boundary_due", False))
             session.inherited_from = meta.get("inherited_from")
             session.session_diary_path = meta.get("session_diary_path", "")
             session.first_msg_seen = meta.get("first_msg_seen", False)
@@ -2449,7 +2455,8 @@ def load_all_sessions() -> list["Session"]:
                         completed += 1
                         pending_user = False
                 session.turn_count = completed
-                session.boundary_due = completed >= SESSION_MAX_TURNS
+                limit = _session_turn_limit(session.model)
+                session.boundary_due = bool(limit and completed >= limit)
             if messages and not meta.get("last_active"):
                 last_msg = messages[-1]
                 if last_msg.get("timestamp"):
@@ -6910,7 +6917,7 @@ class Session:
                 else self.cc_session_id
             ),
             "turn_count": self.turn_count,
-            "session_max_turns": SESSION_MAX_TURNS,
+            "session_max_turns": _session_turn_limit(self.model),
             "boundary_due": self.boundary_due,
         }
 
@@ -8136,7 +8143,7 @@ async def websocket_endpoint(ws: WebSocket):
                         "model": current_session.model,
                         "effort": current_session.effort,
                         "turn_count": current_session.turn_count,
-                        "session_max_turns": SESSION_MAX_TURNS,
+                        "session_max_turns": _session_turn_limit(current_session.model),
                         "boundary_due": current_session.boundary_due,
                     })
                     # Clear pending queue — these messages are now in session:history
@@ -9961,7 +9968,7 @@ async def run_claude(message: str, session: Session, ws: WebSocket,
                         pass
                     log.info(f"Erik reacted {emoji} on #{idx + 1} (addressed {kind}{n})")
 
-            if diary_compact_end:
+            if diary_compact_end and session.model != THUNDER_MODEL_ROUTE:
                 compacted = await _compact_cc_with_diary(session, diary_compact_end)
                 if "error" in compacted:
                     log.error(f"Diary compaction failed after #{diary_compact_end}: "
@@ -10007,7 +10014,8 @@ async def run_claude(message: str, session: Session, ws: WebSocket,
         )
         if completed_chat_turn:
             session.turn_count += 1
-            session.boundary_due = session.turn_count >= SESSION_MAX_TURNS
+            limit = _session_turn_limit(session.model)
+            session.boundary_due = bool(limit and session.turn_count >= limit)
             save_session_meta(session)
             if session.boundary_due:
                 log.info(
