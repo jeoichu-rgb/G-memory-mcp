@@ -20,7 +20,26 @@ API = "https://api.thundercompute.com:8443/v1"
 PORT = 18081
 log = logging.getLogger(__name__)
 
-# The validated Q8 snapshot contains the llama.cpp runtime and weights.
+PREPARE_VISION = r"""
+set -eu
+cd "$HOME/omnidimen-test"
+file=mmproj-F16.gguf
+sha=1ce568c5d15874782025f5d1e9a55e41abd55c902fa2e31b180bc03aadbb0d6d
+exec 9>.palace-vision.lock
+flock 9
+verify() { printf '%s  %s\n' "$sha" "$1" | sha256sum -c --status; }
+if test -f "$file" && verify "$file"; then
+    exit
+fi
+trap 'rm -f -- "$file.part"' EXIT
+curl -fsSL --retry 2 --retry-max-time 260 --connect-timeout 12 --max-time 260 \
+    https://huggingface.co/OmniDimen/OmniDimen-e-GGUF/resolve/main/mmproj-F16.gguf \
+    -o "$file.part"
+verify "$file.part"
+mv -f -- "$file.part" "$file"
+"""
+
+# Older Q8 snapshots need the vision file before switching their server.
 START_SERVER = r"""
 set -eu
 root=$HOME/omnidimen-test
@@ -28,17 +47,28 @@ mkdir -p "$root/palace-slots"
 chmod 700 "$root/palace-slots"
 cd "$root"
 test -s OmniDimen-e-Q8_0.gguf
-if curl -fsS --max-time 2 http://127.0.0.1:18081/health >/dev/null 2>&1; then
-    test -f palace-server.pid
-    pid=$(cat palace-server.pid)
-    grep -azq -- '--slot-save-path' "/proc/$pid/cmdline"
-    exit
-fi
-if test -f palace-server.pid; then
-    pid=$(cat palace-server.pid)
-    if grep -azq -- '--slot-save-path' "/proc/$pid/cmdline" 2>/dev/null; then
+test -s mmproj-F16.gguf
+exec 9>.palace-server.lock
+flock 9
+pid=$(cat palace-server.pid 2>/dev/null || true)
+is_palace_server() {
+    grep -azFxq -- "$root/OmniDimen-e-Q8_0.gguf" "/proc/$pid/cmdline" 2>/dev/null &&
+        grep -azFxq -- "$root/palace-slots" "/proc/$pid/cmdline" 2>/dev/null
+}
+if is_palace_server; then
+    if grep -azFxq -- "$root/mmproj-F16.gguf" "/proc/$pid/cmdline"; then
         exit
     fi
+    kill -TERM "$pid"
+    for attempt in $(seq 1 40); do
+        is_palace_server || break
+        sleep 0.25
+    done
+    if is_palace_server; then
+        exit 1
+    fi
+elif curl -fsS --max-time 2 http://127.0.0.1:18081/health >/dev/null 2>&1; then
+    exit 1
 fi
 run=$root/runtime
 lib=$run/noble/usr/lib/x86_64-linux-gnu
@@ -47,8 +77,9 @@ cuda=$run/cudart-llama-b13004-bin-ubuntu-cuda-12.8-x64
 cd "$bin"
 nohup "$lib/ld-linux-x86-64.so.2" --library-path "$lib:$bin:$cuda" ./llama-server \
     -m "$root/OmniDimen-e-Q8_0.gguf" --alias OmniDimen-e -c 131072 -np 1 -ngl all \
+    --mmproj "$root/mmproj-F16.gguf" \
     -fa on -ctk q8_0 -ctv q8_0 --jinja --slot-save-path "$root/palace-slots" \
-    --host 127.0.0.1 --port 18081 > "$root/palace-server.log" 2>&1 < /dev/null &
+    --host 127.0.0.1 --port 18081 > "$root/palace-server.log" 2>&1 < /dev/null 9>&- &
 echo "$!" > "$root/palace-server.pid"
 """
 
@@ -174,14 +205,19 @@ class ThunderGPU:
             await self._run(*ssh, "true", timeout=15)
         except RuntimeError:
             await self._api("POST", f"/instances/{instance['id']}/add_key", {"public_key": pub})
-        for retry in range(12):
-            try:
-                await self._run(*ssh, "bash -s", input_text=START_SERVER, timeout=20)
-                break
-            except RuntimeError:
-                if retry == 11:
-                    raise
-                await asyncio.sleep(3)
+            for retry in range(12):
+                try:
+                    await self._run(*ssh, "true", timeout=15)
+                    break
+                except RuntimeError:
+                    if retry == 11:
+                        raise
+                    await asyncio.sleep(3)
+        try:
+            await self._run(*ssh, "bash -s", input_text=PREPARE_VISION, timeout=310)
+        except (RuntimeError, asyncio.TimeoutError) as exc:
+            raise RuntimeError("Thunder 上的 OmniDimen 视觉文件下载或校验失败") from exc
+        await self._run(*ssh, "bash -s", input_text=START_SERVER, timeout=20)
         await self._disconnect()
         self.socket.unlink(missing_ok=True)
         # OpenSSH local options must precede the destination.

@@ -16,6 +16,7 @@ import logging
 import subprocess
 import getpass
 import shlex
+import shutil
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -230,6 +231,8 @@ CONTEXT_STORE_PATH = Path(CC_CWD) / "context_store.json"
 EVENT_STORE_PATH = Path(CC_CWD) / "event_store.json"
 SNAP_DIR = Path("/tmp/snap")
 SNAP_DIR.mkdir(exist_ok=True)
+THUNDER_SNAP_DIR = SNAP_DIR / "omni"
+_thunder_read_paths: set[str] = set()
 
 # Diary compaction: one checkpoint per 20 complete dialogue rounds = 40
 # gateway messages.  The next Jeoi message asks Erik to write the completed
@@ -641,8 +644,19 @@ def _thunder_profile() -> tuple[Path, Path]:
         **{f"ANTHROPIC_DEFAULT_{role}_MODEL": THUNDER_MODEL_ID
            for role in ("OPUS", "SONNET", "HAIKU")},
     }
+    read_hook = Path(__file__).resolve().with_name("thunder_read_hook.py")
     payloads = (
-        (settings_path, {"env": bridge_env}),
+        (settings_path, {
+            "env": bridge_env,
+            "permissions": {"allow": [
+                f"Read(/{THUNDER_SNAP_DIR}/**)", "mcp__palace-search__search",
+            ]},
+            "hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [{
+                "type": "command",
+                "command": shlex.join([sys.executable, str(read_hook)]),
+                "timeout": 5,
+            }]}]},
+        }),
         (mcp_path, {"mcpServers": {"palace-search": {
             "type": "stdio", "command": sys.executable,
             "args": [str(Path(__file__).resolve().with_name("thunder_search_mcp.py"))],
@@ -682,6 +696,18 @@ def _thunder_request_authorized(request: Request) -> bool:
     key = _thunder_bridge_key()
     supplied = request.headers.get("x-api-key") or request.headers.get("authorization", "").removeprefix("Bearer ")
     return hmac.compare_digest(supplied, key)
+
+
+@app.post("/thunder-model/read-attachment")
+async def thunder_read_attachment(request: Request):
+    if _thunder_request_authorized(request):
+        session = sessions.get(_api_request_gateway_session_id)
+        path = (await request.json()).get("path")
+        if (session and session.model == THUNDER_MODEL_ROUTE
+                and _thunder.active_session == session.id
+                and isinstance(path, str) and path in _thunder_read_paths):
+            return {"allowed": True}
+    return JSONResponse({"error": "forbidden"}, status_code=403)
 
 
 @app.post("/thunder-model/search")
@@ -2191,6 +2217,33 @@ def save_snap(content_blocks: list):
                 fpath.write_bytes(b64mod.b64decode(src["data"]))
                 paths.append(str(fpath))
     return paths
+
+
+def save_thunder_snaps(content_blocks: list) -> list[str]:
+    extensions = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
+                  "image/webp": "webp"}
+    THUNDER_SNAP_DIR.mkdir(mode=0o711, exist_ok=True)
+    paths = []
+    try:
+        for block in content_blocks:
+            if block.get("type") != "image":
+                continue
+            source = block.get("source", {})
+            ext = extensions.get(source.get("media_type"))
+            if not ext or source.get("type") != "base64":
+                raise ValueError("Omni 支持上传 PNG、JPEG、GIF 或 WebP 图片")
+            image = b64mod.b64decode(source.get("data", ""), validate=True)
+            path = THUNDER_SNAP_DIR / f"snap_{uuid.uuid4().hex}.{ext}"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            paths.append(str(path))
+            with os.fdopen(fd, "wb") as file:
+                file.write(image)
+            if getpass.getuser() != CC_USER:
+                shutil.chown(path, user=CC_USER)
+        return paths
+    except BaseException:
+        cleanup_snap(paths)
+        raise
 
 
 def cleanup_snap(paths):
@@ -6352,16 +6405,19 @@ async def tmux_start(model: str = "claude-sonnet-4-6", resume_id: str = None,
         _ensure_openrouter_runtime_config(model=model)
 
     cli_args = [
-        "claude", "--dangerously-skip-permissions", "--verbose",
+        "claude", "--verbose",
         "--system-prompt", (CUSTOM_SYSTEM_PROMPT.replace("基于Anthropic的Claude AI", "基于OpenAI的GPT-4o")
                             if is_4o(model) else CUSTOM_SYSTEM_PROMPT),
         "--model", actual_model,
     ]
     if is_thunder:
         settings_path, mcp_path = _thunder_profile()
-        cli_args += ["--settings", str(settings_path), "--tools", "",
+        cli_args += ["--settings", str(settings_path), "--tools", "Read",
+                     "--permission-mode", "dontAsk",
                      "--strict-mcp-config", "--mcp-config", str(mcp_path)]
-    elif runtime == OPENROUTER_RUNTIME:
+    else:
+        cli_args.append("--dangerously-skip-permissions")
+    if runtime == OPENROUTER_RUNTIME and not is_thunder:
         if effort in ("low", "medium", "high", "xhigh", "max"):
             cli_args += ["--effort", effort]
         cli_args += ["--strict-mcp-config", "--mcp-config",
@@ -8593,7 +8649,7 @@ async def websocket_endpoint(ws: WebSocket):
                 # Snap: save images to temp files for CC to Read
                 snap_paths = []
                 content_blocks = data.get("content")
-                if content_blocks:
+                if content_blocks and current_session.model != THUNDER_MODEL_ROUTE:
                     snap_paths = save_snap(content_blocks)
 
                 # Auto-inject current time (UTC+8) + day-of-week + per-session
@@ -8784,10 +8840,14 @@ async def websocket_endpoint(ws: WebSocket):
                     except Exception as e:
                         log.warning(f"Desire engine error: {e}")
 
-                _chat_succeeded = await run_agent_chat(
-                    cli_message, current_session, ws,
-                    diary_range=diary_due if diary_prompt else None,
-                )
+                try:
+                    _chat_succeeded = await run_agent_chat(
+                        cli_message, current_session, ws,
+                        diary_range=diary_due if diary_prompt else None,
+                        attachments=content_blocks,
+                    )
+                finally:
+                    cleanup_snap(snap_paths)
                 if _chat_succeeded and _desire_key:
                     if _desire_key == "libido" and not _msg_is_libido:
                         log.info("Libido not satisfied (non-sexual msg, drift continues)")
@@ -8796,11 +8856,6 @@ async def websocket_endpoint(ws: WebSocket):
                             desire_st, _desire_key, source="对话"
                         )
                         log.info(f"Desire satisfied after reply: {_desire_key}")
-
-                # Snap cleanup: delete temp files after CC has read them
-                if snap_paths:
-                    cleanup_snap(snap_paths)
-                    log.info(f"Snap: cleaned up {len(snap_paths)} file(s)")
 
             elif event == "config:model":
                 model = data.get("model", "")
@@ -9433,7 +9488,8 @@ async def websocket_endpoint(ws: WebSocket):
 # ══════════════════════════════════════════════
 
 async def run_agent_chat(message: str, session: Session, ws: WebSocket,
-                         *, diary_range: tuple[int, int] | None = None):
+                         *, diary_range: tuple[int, int] | None = None,
+                         attachments: list | None = None):
     global _user_msg_active
     if session.model == THUNDER_MODEL_ROUTE:
         if id(ws) not in _thunder_authorized_ws:
@@ -9458,7 +9514,29 @@ async def run_agent_chat(message: str, session: Session, ws: WebSocket,
                 await ws.send_json({"event": "system:error", "message": note})
                 return False
             await _broadcast_thunder_status()
-            return await run_claude(message, session, ws, diary_range=diary_range)
+            paths = []
+            try:
+                if attachments:
+                    try:
+                        paths = save_thunder_snaps(attachments)
+                    except (ValueError, OSError) as exc:
+                        _user_msg_active = False
+                        log.warning("Omni attachment rejected: %s", type(exc).__name__)
+                        await ws.send_json({"event": "system:error", "message":
+                                            "图片无法读取，请重新上传 PNG、JPEG、GIF 或 WebP"})
+                        return False
+                if paths:
+                    _thunder_read_paths.update(paths)
+                    files = "\n".join(paths)
+                    message = (
+                        "[snap] This turn has uploaded images. Call Read with each exact "
+                        "file_path below before replying. Use the image contents to answer.\n"
+                        f"{files}\n\n{message}"
+                    )
+                return await run_claude(message, session, ws, diary_range=diary_range)
+            finally:
+                _thunder_read_paths.clear()
+                cleanup_snap(paths)
     if session.runtime == DEVIN_RUNTIME:
         return await run_devin(message, session, ws)
     async with _thunder_turn_lock:
