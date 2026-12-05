@@ -10698,6 +10698,84 @@ _USAGE_CACHE = {"ts": 0.0, "data": None}
 _USAGE_CACHE_SECS = 60
 
 
+_OMNI_USAGE_CACHE = {"ts": 0.0, "day": None, "data": None}
+
+
+@app.get("/api/usage/omni")
+async def omni_account_usage(request: Request, force: int = 0):
+    supplied = request.headers.get("x-secret", "")
+    if not PALACE_SECRET or not hmac.compare_digest(supplied.encode(), PALACE_SECRET.encode()):
+        return JSONResponse({"ok": False, "error": "请先登录 Palace"}, status_code=401)
+    if not _thunder.configured:
+        return {"ok": False, "error": "尚未绑定 Thunder API"}
+
+    now = datetime.now(SGT)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    week = today - timedelta(days=today.weekday())
+    if (not force and _OMNI_USAGE_CACHE["data"] and _OMNI_USAGE_CACHE["day"] == today
+            and time_mod.monotonic() - _OMNI_USAGE_CACHE["ts"] < 60):
+        return _OMNI_USAGE_CACHE["data"]
+
+    token = os.environ["PALACE_THUNDER_API_TOKEN"].strip()
+    async with httpx.AsyncClient(
+        base_url="https://api.thundercompute.com:8443", timeout=12,
+        headers={"Authorization": "Bearer " + token},
+    ) as client:
+        meter, pricing, invoice = await asyncio.gather(
+            client.get("/v1/meter-data", params={
+                "start_time": int(week.timestamp()), "end_time": int(now.timestamp()),
+                "meters": "a6000", "timezone": "Asia/Shanghai",
+            }),
+            client.get("/v2/pricing"),
+            client.get("/v1/invoices/upcoming"),
+            return_exceptions=True,
+        )
+
+    days = weekly = None
+    try:
+        meter.raise_for_status()
+        pricing.raise_for_status()
+        usage = meter.json()
+        if not usage["success"] or usage["timeframe"]["value_grouping_window"] not in ("minute", "hour", "day"):
+            raise ValueError("Thunder returned an unexpected usage grouping")
+        hourly = float(pricing.json()["pricing"]["a6000_x1"])
+        buckets = usage["data"].get("a6000", [])
+        today_start = int(today.timestamp())
+        week_start = int(week.timestamp())
+        days = round(sum(float(row["bucket_value"]) for row in buckets
+                         if int(row["bucket_start_time"]) >= today_start) * hourly / 60, 4)
+        weekly = round(sum(float(row["bucket_value"]) for row in buckets
+                           if int(row["bucket_start_time"]) >= week_start) * hourly / 60, 4)
+    except (AttributeError, KeyError, TypeError, ValueError, httpx.HTTPError) as exc:
+        log.warning("Thunder meter or price unavailable: %s", type(exc).__name__)
+
+    account = {}
+    if isinstance(invoice, httpx.Response) and invoice.is_success:
+        try:
+            doc = invoice.json()
+            account = {
+                "total": int(doc["credit_balance_cents"]) / 100,
+                "balance": int(doc["net_account_position_cents"]) / 100,
+                "balance_checked_at": now.isoformat(),
+            }
+        except (KeyError, TypeError, ValueError):
+            pass
+    if not account:
+        # Thunder may require a web login for invoices. This file contains only
+        # the last verified amounts, never the browser's credentials.
+        try:
+            saved = json.loads((_thunder.directory / "billing-view.json").read_text(encoding="utf-8"))
+            account = {key: saved[key] for key in ("total", "balance", "balance_checked_at")}
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+    payload = {"ok": days is not None or bool(account), "today": days,
+               "week": weekly, "total": None, "balance": None,
+               "balance_checked_at": None, **account}
+    if payload["ok"]:
+        _OMNI_USAGE_CACHE.update(ts=time_mod.monotonic(), day=today, data=payload)
+    return payload
+
+
 @app.get("/api/usage/active")
 async def active_usage_provider():
     """Choose the shared Usage card from the currently bound chat session."""
@@ -10716,7 +10794,10 @@ async def active_usage_provider():
         "runtime": runtime,
         # OpenRouter keeps its own separate card, so its active chat does not
         # replace the official subscription card.
-        "provider": "devin" if runtime == DEVIN_RUNTIME else "official",
+        "provider": (
+            "omni" if session and session.model == THUNDER_MODEL_ROUTE else
+            "devin" if runtime == DEVIN_RUNTIME else "official"
+        ),
     }
 
 
