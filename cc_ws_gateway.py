@@ -9884,6 +9884,9 @@ async def run_claude(message: str, session: Session, ws: WebSocket,
     session.reset_accumulator()
     tailer = TranscriptTailer(ws, session)
 
+    if session.model == THUNDER_MODEL_ROUTE:
+        session._thunder_thinking_send = tailer._ws
+
     try:
         need_restart = False
         target_runtime = getattr(session, "runtime", _runtime_for_model(session.model))
