@@ -753,9 +753,50 @@ async def thunder_model_proxy(endpoint: str, request: Request):
             "type": "api_error", "message": "Thunder 推理服务连接失败",
         }}, status_code=502)
 
-    async def stream():
+        async def stream():
+        pending = b""
+        is_sse = (
+            endpoint == "messages"
+            and upstream.status_code == 200
+            and "text/event-stream" in upstream.headers.get("content-type", "")
+        )
         try:
             async for chunk in upstream.aiter_bytes():
+                if is_sse:
+                    pending += chunk
+
+                    while b"\n" in pending:
+                        line, pending = pending.split(b"\n", 1)
+
+                        if not line.startswith(b"data:"):
+                            continue
+
+                        try:
+                            event = json.loads(line[5:].strip())
+                        except (ValueError, UnicodeError):
+                            continue
+
+                        delta = event.get("delta") or {}
+
+                        if delta.get("type") == "thinking_delta":
+                            text = delta.get("thinking", "")
+                            if text:
+                                session._current_thinking += text
+
+                                send = getattr(
+                                    session,
+                                    "_thunder_thinking_send",
+                                    None,
+                                )
+                                if send:
+                                    try:
+                                        await send({
+                                            "event": "stream:thinking",
+                                            "text": text,
+                                        })
+                                    except Exception:
+                                        pass
+
                 yield chunk
         finally:
             await upstream.aclose()
@@ -6847,6 +6888,10 @@ async def receive_thinking(request: Request):
         if not sessions:
             return JSONResponse({"status": "no_session"})
         active = max(sessions.values(), key=lambda s: s.last_active)
+        
+        if active.model == THUNDER_MODEL_ROUTE:
+            return JSONResponse({"status": "ignored_native_thinking"})
+
         active._current_thinking = thinking
 
         # Push to frontend via active WS
