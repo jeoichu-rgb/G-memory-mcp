@@ -10699,6 +10699,61 @@ _USAGE_CACHE_SECS = 60
 
 
 _OMNI_USAGE_CACHE = {"ts": 0.0, "day": None, "data": None}
+_OMNI_BILLING_LOCK = asyncio.Lock()
+_OMNI_BILLING_CONFIG = Path("/var/lib/palace-thunder-billing/.thunder/cli_config.json")
+_OMNI_BILLING_CLI = "/opt/palace-thunder-billing/tnr"
+
+
+async def _omni_billing_token() -> str:
+    async with _OMNI_BILLING_LOCK:
+        config = json.loads(_OMNI_BILLING_CONFIG.read_text(encoding="utf-8"))
+        if config.get("credential_type") != "cli_oauth":
+            raise ValueError("Thunder billing requires CLI OAuth")
+        expires = datetime.fromisoformat(config["expires_at"])
+        if expires <= datetime.now(timezone.utc) + timedelta(minutes=1):
+            proc = await asyncio.create_subprocess_exec(
+                "runuser", "-u", "palace-thunder-billing", "--", _OMNI_BILLING_CLI,
+                "status", "--json", "--no-wait",
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=15)
+            except BaseException:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                raise
+            if proc.returncode != 0:
+                raise RuntimeError("Thunder CLI billing authorization could not refresh")
+            config = json.loads(_OMNI_BILLING_CONFIG.read_text(encoding="utf-8"))
+        token = config["token"]
+        if not isinstance(token, str) or not token:
+            raise ValueError("Missing Thunder billing access token")
+        return token
+
+
+async def _omni_invoice(client: httpx.AsyncClient):
+    if _OMNI_BILLING_CONFIG.is_file():
+        key = await _omni_billing_token()
+        return await client.get("/v1/invoices/upcoming", headers={"Authorization": f"Bearer {key}"})
+    return await client.get("/v1/invoices/upcoming")
+
+
+def _save_omni_billing_view(account: dict) -> None:
+    try:
+        path = _thunder.directory / "billing-view.json"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                json.dump(account, file)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("Could not persist Thunder billing fallback: %s", type(exc).__name__)
 
 
 @app.get("/api/usage/omni")
@@ -10727,7 +10782,7 @@ async def omni_account_usage(request: Request, force: int = 0):
                 "meters": "a6000", "timezone": "Asia/Shanghai",
             }),
             client.get("/v2/pricing"),
-            client.get("/v1/invoices/upcoming"),
+            _omni_invoice(client),
             return_exceptions=True,
         )
 
@@ -10758,6 +10813,7 @@ async def omni_account_usage(request: Request, force: int = 0):
                 "balance": int(doc["net_account_position_cents"]) / 100,
                 "balance_checked_at": now.isoformat(),
             }
+            _save_omni_billing_view(account)
         except (KeyError, TypeError, ValueError):
             pass
     if not account:
