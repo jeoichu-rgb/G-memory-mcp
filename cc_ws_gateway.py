@@ -753,7 +753,7 @@ async def thunder_model_proxy(endpoint: str, request: Request):
             "type": "api_error", "message": "Thunder 推理服务连接失败",
         }}, status_code=502)
 
-        async def stream():
+    async def stream():
         pending = b""
         is_sse = (
             endpoint == "messages"
@@ -8712,12 +8712,14 @@ async def websocket_endpoint(ws: WebSocket):
                 # asks the same agent to write that block's diary in-band.  The
                 # visible user message remains untouched in chat_history.
                 diary_prompt = ""
-                devin_diary = current_session.runtime == DEVIN_RUNTIME
-                diary_due = _find_due_diary_range(
-                    current_session.id, current_house,
-                    retry_missing=current_session.runtime not in (DEVIN_RUNTIME, OPENROUTER_RUNTIME))
+                diary_due = None
+                if current_session.model != THUNDER_MODEL_ROUTE:
+                    diary_due = _find_due_diary_range(
+                        current_session.id, current_house,
+                        retry_missing=current_session.runtime not in (DEVIN_RUNTIME, OPENROUTER_RUNTIME))
                 if diary_due and not call_mode:
-                    diary_prompt = _build_diary_checkpoint_prompt(*diary_due, devin=devin_diary)
+                    diary_prompt = _build_diary_checkpoint_prompt(
+                        *diary_due, devin=current_session.runtime == DEVIN_RUNTIME)
                     log.info(f"Diary checkpoint injected: {current_session.id} "
                              f"#{diary_due[0]}-#{diary_due[1]} on #{current_house}")
 
