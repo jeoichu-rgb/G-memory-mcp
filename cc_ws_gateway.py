@@ -1645,6 +1645,18 @@ def _clean_tool_name(name):
     return name
 
 
+def _omni_text_stats(body: str) -> tuple[int, int, bool]:
+    parts = body.split("</think>")
+    repeats = False
+    for before, after in zip(parts, parts[1:]):
+        last_line = before.rstrip().rsplit("\n", 1)[-1].strip()
+        next_line = after.lstrip().split("\n", 1)[0].strip()
+        if last_line and last_line == next_line:
+            repeats = True
+            break
+    return len(body), len(parts) - 1, repeats
+
+
 class TranscriptTailer:
     """Watch CC CLI conversation JSONL for thinking & tool_use in real time."""
 
@@ -1668,6 +1680,11 @@ class TranscriptTailer:
         # stop_reason=end_turn that ends the turn before the real reply lands.
         self._started_at = datetime.now(timezone.utc)
         self._last_growth = time_mod.monotonic()
+        self._omni_text_sent = [] if session.model == THUNDER_MODEL_ROUTE else None
+        self._omni_first_text_ms = None
+        self._omni_last_text_ms = None
+        self._omni_ws_errors = 0
+        self._omni_started = self._last_growth
         # Anchor: don't treat anything as this turn's reply until our own
         # user message shows up in the transcript. A background oneshot
         # (desire/pebbling) already in flight when Jeoi sends a message
@@ -2049,10 +2066,34 @@ class TranscriptTailer:
 
     async def _ws(self, data):
         if self.ws:
+            track_text = self._omni_text_sent is not None and data.get("event") == "stream:text"
             try:
                 await self.ws.send_json(data)
             except Exception:
-                pass
+                if track_text:
+                    self._omni_ws_errors += 1
+            else:
+                if track_text:
+                    self._omni_text_sent.append(data["text"])
+                    self._omni_last_text_ms = round((time_mod.monotonic() - self._omni_started) * 1000)
+                    if self._omni_first_text_ms is None:
+                        self._omni_first_text_ms = self._omni_last_text_ms
+
+    def log_omni_frontend(self, complete_sent: bool):
+        if self._omni_text_sent is None:
+            return
+        streamed = "".join(self._omni_text_sent)
+        history = self.session._current_text
+        log.info(
+            "Omni frontend WS: session=%s turn=%d stream_events=%d stream_errors=%d "
+            "first_text_ms=%s last_text_ms=%s complete_sent=%s summary_ms=%d "
+            "stream_chars=%d stream_close_think=%d stream_repeated_line=%s "
+            "history_chars=%d history_close_think=%d history_repeated_line=%s exact_match=%s",
+            self.session.id, self.session.turn_count, len(self._omni_text_sent),
+            self._omni_ws_errors, self._omni_first_text_ms, self._omni_last_text_ms,
+            complete_sent, round((time_mod.monotonic() - self._omni_started) * 1000),
+            *_omni_text_stats(streamed), *_omni_text_stats(history), streamed == history,
+        )
 
 
 def _read_turn_usage(path, start_offset, since=None) -> tuple:
@@ -10292,6 +10333,7 @@ async def run_claude(message: str, session: Session, ws: WebSocket,
                 ws_ok = True
             except Exception:
                 pass
+        tailer.log_omni_frontend(ws_ok)
 
         # Incoming call: send WS event after message:complete
         if _incoming_call:
