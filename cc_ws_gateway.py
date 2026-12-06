@@ -838,6 +838,11 @@ async def thunder_model_proxy(endpoint: str, request: Request):
 
     async def stream():
         pending = b""
+        close_think = "</think>"
+        tails = {}
+        content_events = {"text": 0, "thinking": 0}
+        close_counts = {"text": 0, "thinking": 0}
+        complete = False
         is_sse = (
             endpoint == "messages"
             and upstream.status_code == 200
@@ -860,6 +865,25 @@ async def thunder_model_proxy(endpoint: str, request: Request):
                             continue
 
                         delta = event.get("delta") or {}
+                        event_type = event.get("type")
+                        complete = complete or event_type == "message_stop"
+                        if event_type == "content_block_start":
+                            block = event.get("content_block") or {}
+                            field = block.get("type")
+                            sample = block.get(field) if field in content_events else None
+                        else:
+                            field = {"text_delta": "text", "thinking_delta": "thinking"}.get(
+                                delta.get("type")
+                            )
+                            sample = delta.get(field) if field else None
+                        if field and isinstance(sample, str) and sample:
+                            # An SSE delta may contain only part of the tag.
+                            # Count within each block without retaining the reply.
+                            block_key = (event.get("index"), field)
+                            candidate = tails.get(block_key, "") + sample
+                            content_events[field] += 1
+                            close_counts[field] += candidate.count(close_think)
+                            tails[block_key] = candidate[-(len(close_think) - 1):]
 
                         if delta.get("type") == "thinking_delta":
                             text = delta.get("thinking", "")
@@ -882,6 +906,13 @@ async def thunder_model_proxy(endpoint: str, request: Request):
 
                 yield chunk
         finally:
+            if is_sse:
+                log.info(
+                    "Omni upstream SSE: session=%s complete=%s text_events=%d "
+                    "thinking_events=%d text_close_think=%d thinking_close_think=%d",
+                    session.id, complete, content_events["text"], content_events["thinking"],
+                    close_counts["text"], close_counts["thinking"],
+                )
             await upstream.aclose()
             await client.aclose()
 
