@@ -663,6 +663,9 @@ def _thunder_profile() -> tuple[Path, Path]:
         (settings_path, {
             "env": bridge_env,
             "permissions": {"allow": allowed_tools},
+            # The shared OpenRouter user profile can have an empty MCP allowlist.
+            # Admit Palace for this Omni launch without changing that profile.
+            "allowedMcpServers": [{"serverName": name} for name in mcp_servers],
             "hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [{
                 "type": "command",
                 "command": shlex.join([sys.executable, str(read_hook)]),
