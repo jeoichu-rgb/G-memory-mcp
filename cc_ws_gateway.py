@@ -635,18 +635,22 @@ def _thunder_profile() -> tuple[Path, Path]:
     settings_path = OPENROUTER_CONFIG_DIR / "thunder-settings.json"
     mcp_path = OPENROUTER_CONFIG_DIR / "thunder-mcp.json"
     palace_name = "claude_ai_Erik_tools"
+    server_names = (palace_name, "tts", "reddit", "claude_ai_coreading", "stock-scanner")
     servers = {
         **read_claude_settings().get("mcpServers", {}),
         **read_claude_local_settings().get("mcpServers", {}),
     }
-    palace = servers.get(palace_name) or {"url": os.getenv("PALACE_MCP_URL", "").strip()}
-    mcp_servers = {}
-    allowed_tools = [f"Read(/{THUNDER_SNAP_DIR}/**)"]
-    if palace.get("url"):
-        mcp_servers[palace_name] = normalize_claude_mcp_server(palace)
-        allowed_tools.append(f"mcp__{palace_name}")
-    else:
-        log.warning("OmniDimen Palace MCP URL is not configured")
+    if not servers.get(palace_name):
+        servers[palace_name] = {"url": os.getenv("PALACE_MCP_URL", "").strip()}
+    mcp_servers = {
+        name: normalize_claude_mcp_server(servers[name])
+        for name in server_names
+        if (servers.get(name) or {}).get("url")
+    }
+    missing_servers = [name for name in server_names if name not in mcp_servers]
+    if missing_servers:
+        log.warning("OmniDimen MCP servers without configured URLs: %s", ", ".join(missing_servers))
+    allowed_tools = [f"Read(/{THUNDER_SNAP_DIR}/**)", *(f"mcp__{name}" for name in mcp_servers)]
     bridge_env = {
         "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000/thunder-model",
         "ANTHROPIC_AUTH_TOKEN": key, "ANTHROPIC_API_KEY": "",
