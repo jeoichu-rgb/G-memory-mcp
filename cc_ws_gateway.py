@@ -743,6 +743,23 @@ async def thunder_model_proxy(endpoint: str, request: Request):
     if endpoint == "messages":
         payload["max_tokens"] = min(int(payload.get("max_tokens") or 4096), 8192)
         payload["extra_params"] = {"chat_template_kwargs": {"enable_thinking": True}}
+        if _thunder_read_paths:
+            messages = payload.get("messages") or []
+            content = messages[-1].get("content") if messages else None
+            blocks = content if isinstance(content, list) else []
+            user_image = any(block.get("type") == "image" for block in blocks)
+            result_image = any(
+                block.get("type") == "tool_result"
+                and isinstance(block.get("content"), list)
+                and any(part.get("type") == "image" for part in block["content"])
+                for block in blocks
+            )
+            log.info(
+                "Omni attachment request: tools=%s user_image=%s tool_result_image=%s",
+                [tool.get("name") for tool in payload.get("tools") or []],
+                user_image,
+                result_image,
+            )
     client = _thunder.client()
     try:
         upstream = await client.send(client.build_request("POST", "/v1/" + endpoint, json=payload),
