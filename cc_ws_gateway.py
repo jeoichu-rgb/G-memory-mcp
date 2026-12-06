@@ -233,6 +233,7 @@ SNAP_DIR = Path("/tmp/snap")
 SNAP_DIR.mkdir(exist_ok=True)
 THUNDER_SNAP_DIR = SNAP_DIR / "omni"
 _thunder_read_paths: set[str] = set()
+_THUNDER_ATTACHMENT_PROMPT = "[snap] This turn has uploaded images."
 
 # Diary compaction: one checkpoint per 20 complete dialogue rounds = 40
 # gateway messages.  The next Jeoi message asks Erik to write the completed
@@ -718,6 +719,45 @@ async def thunder_memory_search(request: Request):
     return {"report": await search_memory_for_injection(str(keyword)[:200])}
 
 
+def _thunder_result_has_image(block: dict) -> bool:
+    content = block.get("content")
+    return (
+        block.get("type") == "tool_result"
+        and isinstance(content, list)
+        and any(part.get("type") == "image" for part in content)
+    )
+
+
+def _thunder_pending_attachment_reads(messages: list, paths: set[str]) -> set[str] | None:
+    """Find unread files in the matching upload turn, ignoring other requests."""
+    pending = None
+    read_calls = {}
+    for message in messages:
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+        if message.get("role") == "user":
+            for block in blocks:
+                text = block.get("text") or ""
+                if (block.get("type") == "text" and _THUNDER_ATTACHMENT_PROMPT in text
+                        and any(path in text for path in paths)):
+                    pending = set(paths)
+                    break
+        if pending is None:
+            continue
+        for block in blocks:
+            if block.get("type") == "tool_use" and block.get("name") == "Read":
+                read_calls[block["id"]] = (block.get("input") or {}).get("file_path")
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in read_calls:
+                path = read_calls[block["tool_use_id"]]
+                if (not isinstance(path, str) or path not in pending
+                        or block.get("is_error") or not _thunder_result_has_image(block)):
+                    raise ValueError("Read 没有返回本轮待查看的图片，请重新上传")
+                pending.remove(path)
+                if not pending:
+                    return pending
+    return pending
+
+
 @app.api_route("/thunder-model/v1/{endpoint}", methods=["GET", "POST"])
 async def thunder_model_proxy(endpoint: str, request: Request):
     if not _thunder_request_authorized(request):
@@ -747,19 +787,39 @@ async def thunder_model_proxy(endpoint: str, request: Request):
             messages = payload.get("messages") or []
             content = messages[-1].get("content") if messages else None
             blocks = content if isinstance(content, list) else []
-            user_image = any(block.get("type") == "image" for block in blocks)
-            result_image = any(
-                block.get("type") == "tool_result"
-                and isinstance(block.get("content"), list)
-                and any(part.get("type") == "image" for part in block["content"])
-                for block in blocks
-            )
+            tools = payload.get("tools") or []
             log.info(
                 "Omni attachment request: tools=%s user_image=%s tool_result_image=%s",
-                [tool.get("name") for tool in payload.get("tools") or []],
-                user_image,
-                result_image,
+                [tool.get("name") for tool in tools],
+                any(block.get("type") == "image" for block in blocks),
+                any(_thunder_result_has_image(block) for block in blocks),
             )
+            try:
+                pending_reads = _thunder_pending_attachment_reads(messages, _thunder_read_paths)
+                if pending_reads:
+                    read = next((tool for tool in tools if tool.get("name") == "Read"), None)
+                    if read is None:
+                        raise ValueError("Claude Code 未提供 Read，无法查看本轮图片")
+                    # llama.cpp maps Anthropic's named selection to "required";
+                    # sending only Read makes the required selection unambiguous.
+                    payload["tools"] = [{
+                        "name": read["name"],
+                        "description": "Read one image uploaded in this turn.",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"file_path": {"type": "string", "enum": sorted(pending_reads)}},
+                            "required": ["file_path"],
+                            "additionalProperties": False,
+                        },
+                    }]
+                    payload["tool_choice"] = {"type": "tool", "name": "Read"}
+                    payload["extra_params"]["chat_template_kwargs"]["enable_thinking"] = False
+                    log.info("Omni attachment requires Read: pending=%d", len(pending_reads))
+            except ValueError as exc:
+                log.warning("Omni attachment read failed: %s", exc)
+                return JSONResponse({"type": "error", "error": {
+                    "type": "invalid_request_error", "message": str(exc),
+                }}, status_code=400)
     client = _thunder.client()
     try:
         upstream = await client.send(client.build_request("POST", "/v1/" + endpoint, json=payload),
@@ -9593,7 +9653,7 @@ async def run_agent_chat(message: str, session: Session, ws: WebSocket,
                     _thunder_read_paths.update(paths)
                     files = "\n".join(paths)
                     message = (
-                        "[snap] This turn has uploaded images. Call Read with each exact "
+                        f"{_THUNDER_ATTACHMENT_PROMPT} Call Read with each exact "
                         "file_path below before replying. Use the image contents to answer.\n"
                         f"{files}\n\n{message}"
                     )
