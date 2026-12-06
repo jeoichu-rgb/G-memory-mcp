@@ -1645,6 +1645,21 @@ def _clean_tool_name(name):
     return name
 
 
+def _clean_omni_text(body: str) -> str:
+    if "</think>" not in body:
+        return body
+
+    kept_lines = []
+    for line in body.splitlines(keepends=True):
+        stripped = line.strip()
+        if (len(kept_lines) >= 2 and stripped and stripped != "</think>"
+                and kept_lines[-1].strip() == "</think>"
+                and kept_lines[-2].strip() == stripped):
+            del kept_lines[-2:]
+        kept_lines.append(line)
+    return "".join(kept_lines)
+
+
 def _omni_text_stats(body: str) -> tuple[int, int, bool]:
     parts = body.split("</think>")
     repeats = False
@@ -1913,6 +1928,8 @@ class TranscriptTailer:
                 text = blk.get("text", "")
                 if text:
                     text = _strip_oneshot_scaffold(text)
+                    if self._omni_text_sent is not None:
+                        text = _clean_omni_text(text)
                 if text:
                     self.session._current_text += text
                     # ── call-sfx 标记解析 → WS 事件 ──
