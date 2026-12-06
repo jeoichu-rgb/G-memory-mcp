@@ -170,6 +170,7 @@ HISTORY_DIR = Path(CC_CWD) / "chat_history"
 HISTORY_DIR.mkdir(parents=True, exist_ok=True)
 _thunder = ThunderGPU(Path(os.getenv("PALACE_THUNDER_STATE_DIR", str(HISTORY_DIR / ".thunder"))))
 _thunder_turn_lock = asyncio.Lock()
+_cli_forge_in_progress = False
 _thunder_authorized_ws: set[int] = set()
 _thunder_profile_running: bool | None = None
 SGT = timezone(timedelta(hours=8))
@@ -703,6 +704,12 @@ async def _broadcast_thunder_status():
         for socket, _ in list(_frontend_ws_sessions.values())
         if id(socket) in _thunder_authorized_ws
     ), return_exceptions=True)
+
+
+async def _prepare_thunder_session(session_id: str):
+    async with _thunder.lock:
+        await _thunder.start()
+        await _thunder.select_session(session_id)
 
 
 def _thunder_request_authorized(request: Request) -> bool:
@@ -6802,6 +6809,13 @@ FORGE_VERIFY_PING = ("[forge-verify] 这不是Jeoi的消息——网关正在验
 FORGE_VERIFY_TIMEOUT = int(os.getenv("CC_FORGE_VERIFY_TIMEOUT", "90"))
 
 
+async def _send_forge_progress(ws: WebSocket, stage: str, message: str):
+    try:
+        await ws.send_json({"event": "session:forge_progress", "stage": stage, "message": message})
+    except (WebSocketDisconnect, OSError, RuntimeError):
+        log.info("Forge progress could not be delivered (stage=%s)", stage)
+
+
 def _has_fresh_assistant(path: Path, since: datetime) -> bool:
     """True if the transcript holds an assistant event newer than `since`.
     Resume-fork replays carry old timestamps and don't count."""
@@ -8280,6 +8294,7 @@ async def websocket_endpoint(ws: WebSocket):
     # _user_msg_active was assigned here without `global` — every "block the
     # background oneshots" write silently landed on a local shadow.
     global active_ws, _active_frontend_ws, _ws_last_activity, _user_msg_active, _last_msg_source
+    global _cli_forge_in_progress
     await ws.accept()
     _register_frontend_ws(ws)
     active_ws = ws
@@ -8549,6 +8564,10 @@ async def websocket_endpoint(ws: WebSocket):
                 })
 
             elif event == "session:forge":
+                if _cli_forge_in_progress:
+                    await ws.send_json({"event": "session:forge_result", "ok": False,
+                                        "error": "已有新窗正在验证，请等它完成"})
+                    continue
                 # The forge source is whatever session the FRONTEND says it is
                 # looking at — never the backend's current_session guess. That
                 # guess is exactly how a stale pointer once trimmed a deleted
@@ -8654,11 +8673,39 @@ async def websocket_endpoint(ws: WebSocket):
                         "error": "通道刚切换但尚未落盘：先发送一条消息，再创建缓存断点",
                     })
                     continue
+                is_thunder_forge = src_route["model"] == THUNDER_MODEL_ROUTE
+                if is_thunder_forge and id(ws) not in _thunder_authorized_ws:
+                    await ws.send_json({"event": "session:forge_result", "ok": False,
+                                        "error": "请先登录 Palace，再使用 GPU"})
+                    continue
+                if _user_msg_active or _thunder_turn_lock.locked() or _tmux_send_lock.locked():
+                    await ws.send_json({"event": "session:forge_result", "ok": False,
+                                        "error": "当前有对话正在处理，请等它完成后再新建窗口"})
+                    continue
                 route_guard = bool(data.get("route_guard"))
-                if src_session.runtime in (OPENROUTER_RUNTIME, DEVIN_RUNTIME):
-                    _bind_runtime_scheduler(src_session, real_user=False)
+                sid = uuid.uuid4().hex[:8]
+                await _thunder_turn_lock.acquire()
+                _cli_forge_in_progress = True
                 _user_msg_active = True  # verifier owns tmux — no oneshots
                 try:
+                    if src_session.runtime in (OPENROUTER_RUNTIME, DEVIN_RUNTIME):
+                        _bind_runtime_scheduler(src_session, real_user=False)
+                    if is_thunder_forge:
+                        if _thunder.status != "on":
+                            await _send_forge_progress(ws, "starting", "正在恢复 Thunder GPU…")
+                            _thunder.status = "starting"
+                            await _broadcast_thunder_status()
+                        try:
+                            await _prepare_thunder_session(sid)
+                        except Exception as exc:
+                            _thunder.status = "error"
+                            await _broadcast_thunder_status()
+                            log.warning("Thunder Forge preparation failed: %s", type(exc).__name__)
+                            note = str(exc) if isinstance(exc, RuntimeError) else "Thunder GPU 准备失败"
+                            await ws.send_json({"event": "session:forge_result", "ok": False,
+                                                "error": note})
+                            continue
+                        await _broadcast_thunder_status()
                     diary_path = ""
                     # Completed 40-message diary segments are already written
                     # by the main agent.  Forge only concatenates those saved
@@ -8691,16 +8738,14 @@ async def websocket_endpoint(ws: WebSocket):
                     # failure we stay exactly where we were — src_session's
                     # transcript was never touched, so retrying is always safe
                     # and can never pick up a deleted session's messages.
-                    await ws.send_json({"event": "session:forge_progress",
-                                        "stage": "verifying",
-                                        "message": "裁剪完成，正在验证新session…"})
+                    await _send_forge_progress(ws, "verifying", "裁剪完成，正在验证新session…")
                     previous_adaptive = src_session.api_adaptive_thinking
                     forge_snapshot = None
                     if src_session.runtime == OPENROUTER_RUNTIME:
                         # The verifier writes the first turn of the forged
                         # transcript, so migrate that request at the boundary.
                         src_session.api_adaptive_thinking = True
-                        _set_api_request_job("forge_verify")
+                        _set_api_request_context(src_session, job="forge_verify")
                     try:
                         verdict = await verify_forged_session(
                             result["new_id"], src_route["model"],
@@ -8709,7 +8754,10 @@ async def websocket_endpoint(ws: WebSocket):
                     finally:
                         src_session.api_adaptive_thinking = previous_adaptive
                         if src_session.runtime == OPENROUTER_RUNTIME:
-                            _set_api_request_job(None)
+                            if is_thunder_forge:
+                                _set_api_request_context(None)
+                            else:
+                                _set_api_request_job(None)
                             forge_snapshot = _api_keepalive_snapshots.pop((src_sid, True), None)
                     if not verdict["ok"]:
                         await ws.send_json({"event": "session:forge_result",
@@ -8718,11 +8766,7 @@ async def websocket_endpoint(ws: WebSocket):
                     # A verified transcript is ready, but the old Session is
                     # authoritative until pending memory commits. This keeps a
                     # failed Forge from mutating Core Memory mid-session.
-                    await ws.send_json({
-                        "event": "session:forge_progress",
-                        "stage": "memory",
-                        "message": "正在合并待整合核心记忆…",
-                    })
+                    await _send_forge_progress(ws, "memory", "正在合并待整合核心记忆…")
                     memory_merge = await merge_pending_core_at_boundary()
                     if memory_merge.get("error"):
                         await ws.send_json({
@@ -8740,7 +8784,6 @@ async def websocket_endpoint(ws: WebSocket):
                         diary_path = diary_archive.get("filename", "")
                     # Old session keeps its cc_session_id — its transcript is
                     # untouched, so switching back to it still works.
-                    sid = uuid.uuid4().hex[:8]
                     session = Session(sid)
                     session.model = src_route["model"]
                     session.effort = src_session.effort
@@ -8766,6 +8809,9 @@ async def websocket_endpoint(ws: WebSocket):
                     save_session_meta(session)
                     _set_tmux_cc_id(verdict["real_id"])
                     save_last_good(sid, verdict["real_id"])
+                    log.info(f"Forged session: {sid} (cc={result['new_id']} -> "
+                             f"live {verdict['real_id']}, {result['events']} events, "
+                             f"route_guard={route_guard})")
                     await ws.send_json({
                         "event": "session:forge_result", "ok": True,
                         "sessionId": sid,
@@ -8788,15 +8834,19 @@ async def websocket_endpoint(ws: WebSocket):
                         "event": "session:list",
                         "sessions": [s.to_dict() for s in sorted_sessions],
                     })
-                    log.info(f"Forged session: {sid} (cc={result['new_id']} -> "
-                             f"live {verdict['real_id']}, {result['events']} events, "
-                             f"route_guard={route_guard})")
                 finally:
+                    if is_thunder_forge and sid not in sessions and _thunder.active_session == sid:
+                        _thunder.active_session = None
                     _user_msg_active = False
+                    _cli_forge_in_progress = False
+                    _thunder_turn_lock.release()
 
             elif event == "chat:send":
                 message = data.get("message", "")
                 if not message:
+                    continue
+                if _cli_forge_in_progress:
+                    await ws.send_json({"event": "system:error", "message": "正在验证新窗，请稍后再发送"})
                     continue
 
                 # Block background oneshots immediately — before any injection
@@ -9684,10 +9734,12 @@ async def websocket_endpoint(ws: WebSocket):
 
     except WebSocketDisconnect:
         log.info("WS client disconnected (pebbling worker continues)")
-        _user_msg_active = False
+        if not _cli_forge_in_progress:
+            _user_msg_active = False
     except Exception as e:
         log.exception(f"WS error: {e}")
-        _user_msg_active = False
+        if not _cli_forge_in_progress:
+            _user_msg_active = False
     finally:
         _unregister_frontend_ws(ws)
         replacement = next(
@@ -9721,9 +9773,7 @@ async def run_agent_chat(message: str, session: Session, ws: WebSocket,
                     await ws.send_json({"event": "system:status", "message": "正在恢复 Thunder GPU…"})
                     _thunder.status = "starting"
                     await _broadcast_thunder_status()
-                async with _thunder.lock:
-                    await _thunder.start()
-                    await _thunder.select_session(session.id)
+                await _prepare_thunder_session(session.id)
             except Exception as exc:
                 _user_msg_active = False
                 _thunder.status = "error"

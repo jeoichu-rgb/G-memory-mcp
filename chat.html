@@ -1427,6 +1427,7 @@ function toggleTheme() {
 ══════════════════════════════════════ */
 let reconnectDelay = 1000;
 let _wsHeartbeat = null;
+let forgePending = false;
 
 function connectWS() {
   updateStatus('connecting...');
@@ -1461,6 +1462,11 @@ function connectWS() {
 
   ws.onclose = () => {
     if (_wsHeartbeat) { clearInterval(_wsHeartbeat); _wsHeartbeat = null; }
+    if (forgePending) {
+      forgePending = false;
+      const status = document.getElementById('forgeStatus');
+      if (status) status.textContent = '连接中断，重连后可查看会话列表';
+    }
     thunderStatus = null;
     resetDevinKeepaliveControl();
     if (selectedThunderModel()) applyThunderStatus({});
@@ -1504,6 +1510,7 @@ function handleWSMessage(data) {
     }
 
     case 'session:forge_result':
+      forgePending = false;
       if (data.ok) {
         currentSessionId = data.sessionId;
         if (data.model) {
@@ -2408,11 +2415,16 @@ function newSession() {
 }
 
 function forgeSession(routeGuard = false) {
-  if (!currentSessionId) return;
+  if (!currentSessionId || forgePending) return;
+  if (ws?.readyState !== WebSocket.OPEN) {
+    showError('连接尚未恢复，请稍后再新建窗口');
+    return;
+  }
   if (['devin', 'openrouter'].includes(sessions.find(s => s.id === currentSessionId)?.runtime)) {
     flushContextEdits();
   }
   const fs = document.getElementById('forgeStatus');
+  forgePending = true;
   if (fs) fs.textContent = '正在写总日记并 Forge…';
   // 裁剪源 = 前端当前显示的 session，后端不再自己猜
   wsSend('session:forge', {
