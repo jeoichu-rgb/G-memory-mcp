@@ -634,6 +634,19 @@ def _thunder_profile() -> tuple[Path, Path]:
     OPENROUTER_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     settings_path = OPENROUTER_CONFIG_DIR / "thunder-settings.json"
     mcp_path = OPENROUTER_CONFIG_DIR / "thunder-mcp.json"
+    palace_name = "claude_ai_Erik_tools"
+    servers = {
+        **read_claude_settings().get("mcpServers", {}),
+        **read_claude_local_settings().get("mcpServers", {}),
+    }
+    palace = servers.get(palace_name) or {"url": os.getenv("PALACE_MCP_URL", "").strip()}
+    mcp_servers = {}
+    allowed_tools = [f"Read(/{THUNDER_SNAP_DIR}/**)"]
+    if palace.get("url"):
+        mcp_servers[palace_name] = normalize_claude_mcp_server(palace)
+        allowed_tools.append(f"mcp__{palace_name}")
+    else:
+        log.warning("OmniDimen Palace MCP URL is not configured")
     bridge_env = {
         "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000/thunder-model",
         "ANTHROPIC_AUTH_TOKEN": key, "ANTHROPIC_API_KEY": "",
@@ -649,20 +662,14 @@ def _thunder_profile() -> tuple[Path, Path]:
     payloads = (
         (settings_path, {
             "env": bridge_env,
-            "permissions": {"allow": [
-                f"Read(/{THUNDER_SNAP_DIR}/**)", "mcp__palace-search__search",
-            ]},
+            "permissions": {"allow": allowed_tools},
             "hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [{
                 "type": "command",
                 "command": shlex.join([sys.executable, str(read_hook)]),
                 "timeout": 5,
             }]}]},
         }),
-        (mcp_path, {"mcpServers": {"palace-search": {
-            "type": "stdio", "command": sys.executable,
-            "args": [str(Path(__file__).resolve().with_name("thunder_search_mcp.py"))],
-            "env": {"PALACE_MODEL_BRIDGE_KEY": key},
-        }}}),
+        (mcp_path, {"mcpServers": mcp_servers}),
     )
     for path, payload in payloads:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -709,14 +716,6 @@ async def thunder_read_attachment(request: Request):
                 and isinstance(path, str) and path in _thunder_read_paths):
             return {"allowed": True}
     return JSONResponse({"error": "forbidden"}, status_code=403)
-
-
-@app.post("/thunder-model/search")
-async def thunder_memory_search(request: Request):
-    if not _thunder_request_authorized(request):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
-    keyword = (await request.json()).get("keyword", "")
-    return {"report": await search_memory_for_injection(str(keyword)[:200])}
 
 
 def _thunder_result_has_image(block: dict) -> bool:
