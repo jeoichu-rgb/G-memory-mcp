@@ -35,6 +35,7 @@ import sys
 import httpx
 from thunder_gpu import CONTEXT_TOKENS as THUNDER_CONTEXT_TOKENS, MODEL_ID as THUNDER_MODEL_ID
 from thunder_gpu import MODEL_ROUTE as THUNDER_MODEL_ROUTE, ThunderGPU
+from omni_output import THINK_CLOSE, TextBlockFilter, clean_message, clean_text, sse_frames
 import time as time_mod
 import re
 import random
@@ -844,81 +845,67 @@ async def thunder_model_proxy(endpoint: str, request: Request):
         }}, status_code=502)
 
     async def stream():
-        pending = b""
-        close_think = "</think>"
+        body_filter = TextBlockFilter()
         tails = {}
         content_events = {"text": 0, "thinking": 0}
         close_counts = {"text": 0, "thinking": 0}
         complete = False
-        is_sse = (
-            endpoint == "messages"
-            and upstream.status_code == 200
-            and "text/event-stream" in upstream.headers.get("content-type", "")
-        )
+        is_reply = endpoint == "messages" and upstream.status_code == 200
+        content_type = upstream.headers.get("content-type", "")
+        is_sse = is_reply and "text/event-stream" in content_type
         try:
-            async for chunk in upstream.aiter_bytes():
-                if is_sse:
-                    pending += chunk
+            if not is_sse:
+                if is_reply and "application/json" in content_type:
+                    yield clean_message(await upstream.aread())
+                else:
+                    async for chunk in upstream.aiter_bytes():
+                        yield chunk
+                return
 
-                    while b"\n" in pending:
-                        line, pending = pending.split(b"\n", 1)
+            async for frame, event in sse_frames(upstream.aiter_lines()):
+                if event:
+                    delta = event.get("delta") or {}
+                    event_type = event.get("type")
+                    complete = complete or event_type == "message_stop"
+                    if event_type == "content_block_start":
+                        block = event.get("content_block") or {}
+                        field = block.get("type")
+                        sample = block.get(field) if field in content_events else None
+                    else:
+                        field = {"text_delta": "text", "thinking_delta": "thinking"}.get(delta.get("type"))
+                        sample = delta.get(field) if field else None
+                    if field and isinstance(sample, str) and sample:
+                        # Count even when a tag spans multiple deltas.
+                        block_key = (event.get("index"), field)
+                        candidate = tails.get(block_key, "") + sample
+                        content_events[field] += 1
+                        close_counts[field] += candidate.count(THINK_CLOSE)
+                        tails[block_key] = candidate[-(len(THINK_CLOSE) - 1):]
 
-                        if not line.startswith(b"data:"):
-                            continue
+                    if delta.get("type") == "thinking_delta" and isinstance(text := delta.get("thinking"), str) and text:
+                        session._current_thinking += text
+                        send = getattr(session, "_thunder_thinking_send", None)
+                        if send:
+                            try:
+                                await send({"event": "stream:thinking", "text": text})
+                            except Exception:
+                                pass
 
-                        try:
-                            event = json.loads(line[5:].strip())
-                        except (ValueError, UnicodeError):
-                            continue
-
-                        delta = event.get("delta") or {}
-                        event_type = event.get("type")
-                        complete = complete or event_type == "message_stop"
-                        if event_type == "content_block_start":
-                            block = event.get("content_block") or {}
-                            field = block.get("type")
-                            sample = block.get(field) if field in content_events else None
-                        else:
-                            field = {"text_delta": "text", "thinking_delta": "thinking"}.get(
-                                delta.get("type")
-                            )
-                            sample = delta.get(field) if field else None
-                        if field and isinstance(sample, str) and sample:
-                            # An SSE delta may contain only part of the tag.
-                            # Count within each block without retaining the reply.
-                            block_key = (event.get("index"), field)
-                            candidate = tails.get(block_key, "") + sample
-                            content_events[field] += 1
-                            close_counts[field] += candidate.count(close_think)
-                            tails[block_key] = candidate[-(len(close_think) - 1):]
-
-                        if delta.get("type") == "thinking_delta":
-                            text = delta.get("thinking", "")
-                            if text:
-                                session._current_thinking += text
-
-                                send = getattr(
-                                    session,
-                                    "_thunder_thinking_send",
-                                    None,
-                                )
-                                if send:
-                                    try:
-                                        await send({
-                                            "event": "stream:thinking",
-                                            "text": text,
-                                        })
-                                    except Exception:
-                                        pass
-
-                yield chunk
+                for output in body_filter.feed(frame, event):
+                    yield output
+            for output in body_filter.flush():
+                yield output
+        except (httpx.HTTPError, OSError):
+            for output in body_filter.flush():
+                yield output
+            raise
         finally:
             if is_sse:
                 log.info(
                     "Omni upstream SSE: session=%s complete=%s text_events=%d "
-                    "thinking_events=%d text_close_think=%d thinking_close_think=%d",
+                    "thinking_events=%d text_close_think=%d thinking_close_think=%d repaired_blocks=%d",
                     session.id, complete, content_events["text"], content_events["thinking"],
-                    close_counts["text"], close_counts["thinking"],
+                    close_counts["text"], close_counts["thinking"], body_filter.repaired_blocks,
                 )
             await upstream.aclose()
             await client.aclose()
@@ -1652,21 +1639,6 @@ def _clean_tool_name(name):
     return name
 
 
-def _clean_omni_text(body: str) -> str:
-    if "</think>" not in body:
-        return body
-
-    kept_lines = []
-    for line in body.splitlines(keepends=True):
-        stripped = line.strip()
-        if (len(kept_lines) >= 2 and stripped and stripped != "</think>"
-                and kept_lines[-1].strip() == "</think>"
-                and kept_lines[-2].strip() == stripped):
-            del kept_lines[-2:]
-        kept_lines.append(line)
-    return "".join(kept_lines)
-
-
 def _omni_text_stats(body: str) -> tuple[int, int, bool]:
     parts = body.split("</think>")
     repeats = False
@@ -1936,7 +1908,7 @@ class TranscriptTailer:
                 if text:
                     text = _strip_oneshot_scaffold(text)
                     if self._omni_text_sent is not None:
-                        text = _clean_omni_text(text)
+                        text = clean_text(text)
                 if text:
                     self.session._current_text += text
                     # ── call-sfx 标记解析 → WS 事件 ──
