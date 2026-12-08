@@ -2122,16 +2122,14 @@ function renderEditorBody() {
                   <span>Rejected（原文 / 坏回答）</span>
                   <span style="font-weight:400;opacity:0.8;">可微调</span>
                 </div>
-                <textarea class="field" rows="2" style="margin-bottom:6px;font-size:13px;" placeholder="Rejected Reasoning（可选）" oninput="edUpdatePair('${pair.id}', 'rejected_reasoning', this.value)">${esc(pair.rejected_reasoning || '')}</textarea>
-                <textarea class="field" rows="3" placeholder="Rejected Response（坏回答原文）" oninput="edUpdatePair('${pair.id}', 'rejected_response', this.value)">${esc(pair.rejected_response || '')}</textarea>
+                <textarea class="field" rows="3" placeholder="Rejected（坏回答原文）" oninput="edUpdatePair('${pair.id}', 'rejected_response', this.value)">${esc(pair.rejected_response || '')}</textarea>
               </div>
               <div class="pref-box cho">
                 <div class="pref-box-title">
                   <span>Chosen（精修 / 好回答）</span>
                   <span style="font-weight:400;opacity:0.8;">已从原文复制，可直接精修</span>
                 </div>
-                <textarea class="field" rows="2" style="margin-bottom:6px;font-size:13px;" placeholder="Chosen Reasoning（可选）" oninput="edUpdatePair('${pair.id}', 'chosen_reasoning', this.value)">${esc(pair.chosen_reasoning || '')}</textarea>
-                <textarea class="field" rows="3" placeholder="Chosen Response（改写后的好回答）" oninput="edUpdatePair('${pair.id}', 'chosen_response', this.value)">${esc(pair.chosen_response || '')}</textarea>
+                <textarea class="field" rows="3" placeholder="Chosen（改写后的好回答）" oninput="edUpdatePair('${pair.id}', 'chosen_response', this.value)">${esc(pair.chosen_response || '')}</textarea>
               </div>
             </div>
           </div>
@@ -2324,15 +2322,14 @@ function edRemoveTurn(idx) {
 }
 function edAddPrefPair(turnIdx) {
   const t = editorDraft.turns[turnIdx];
-  const baseReason = t.edited_reasoning || t.raw_reasoning || '';
   const baseResp = t.edited_response || t.raw_response || '';
   editorDraft.preference_pairs = editorDraft.preference_pairs || [];
   editorDraft.preference_pairs.push({
     id: uid('pp'),
     turn_index: turnIdx,
-    rejected_reasoning: baseReason,
+    rejected_reasoning: '',
     rejected_response: baseResp,
-    chosen_reasoning: baseReason,
+    chosen_reasoning: '',
     chosen_response: baseResp
   });
   renderEditorBody();
@@ -2522,16 +2519,18 @@ function buildExportBundle() {
         return;
       }
       pairs.forEach((p, pi) => {
+        const anchorTurn = turns[p.turn_index];
+        const fallbackThink = (anchorTurn?.edited_reasoning || anchorTurn?.raw_reasoning || '').trim();
         const rejBody = (p.rejected_response || '').trim();
         const choBody = (p.chosen_response || '').trim();
-        const rejThink = (p.rejected_reasoning || '').trim();
-        const choThink = (p.chosen_reasoning || '').trim();
+        const rejThink = (p.rejected_reasoning || '').trim() || fallbackThink;
+        const choThink = (p.chosen_reasoning || '').trim() || fallbackThink;
         if (!rejBody || !choBody) {
           errors.push({ itemId: item.id, title: item.title, reason: `配对 #${pi + 1} 存在空回答` });
           return;
         }
         if (includeThinking && (!rejThink || !choThink)) {
-          errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但配对 #${pi + 1} 缺失思考文本` });
+          errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但配对 #${pi + 1} 对应轮次缺失思考文本` });
           return;
         }
         const rejFull = formatAssistantOutput(rejThink, rejBody, includeThinking);

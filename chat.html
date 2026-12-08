@@ -963,6 +963,360 @@ body { color:var(--text-primary); font-family:var(--font); font-size:14px; }
   .session-delete { opacity:0.3; }
   .msg-edit { opacity:0.3; }
 }
+
+/* ══════════════════════════════════════════════
+   IMPRINT — WHATSAPP MULTI-SELECT & HALF-SCREEN DRAWER
+══════════════════════════════════════════════ */
+.messages.imprint-selecting .msg-row {
+  align-items:center;
+  gap:10px;
+  cursor:pointer;
+}
+.messages.imprint-selecting .msg-row .bubble {
+  pointer-events:none;
+  transition:box-shadow .15s ease, opacity .15s ease;
+}
+.messages.imprint-selecting .msg-row .msg-edit,
+.messages.imprint-selecting .msg-row .msg-copy {
+  display:none !important;
+}
+.imp-msg-check {
+  display:none;
+  width:22px; height:22px; min-width:22px;
+  border-radius:50%;
+  border:2px solid rgba(115, 109, 99, 0.55);
+  background:rgba(255, 255, 255, 0.82);
+  align-items:center; justify-content:center;
+  cursor:pointer; flex-shrink:0;
+  transition:all .15s ease;
+  color:transparent; font-size:12px; font-weight:700; line-height:1;
+  box-shadow:0 1px 3px rgba(0,0,0,.08);
+}
+[data-theme="dark"] .imp-msg-check {
+  border-color:rgba(190, 184, 172, 0.5);
+  background:rgba(32, 44, 51, 0.85);
+}
+.messages.imprint-selecting .imp-msg-check {
+  display:inline-flex;
+}
+.msg-row.imp-selected .imp-msg-check {
+  background:#C96442;
+  border-color:#C96442;
+  color:#FFFDF9;
+  transform:scale(1.06);
+}
+.msg-row.imp-selected .bubble {
+  box-shadow:0 0 0 2px rgba(201, 100, 66, 0.52);
+}
+
+/* Bottom selection action bar */
+.imp-select-bar {
+  display:none;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:10px 16px;
+  padding-bottom:max(10px, env(safe-area-inset-bottom));
+  background:#FAF8F2;
+  border-top:1px solid #E5E0D4;
+  color:#272522;
+  font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
+  z-index:25;
+}
+[data-theme="dark"] .imp-select-bar {
+  background:#22201C;
+  border-top-color:#34312B;
+  color:#E8E4DA;
+}
+.imp-select-bar.active { display:flex; }
+.imp-select-bar-left {
+  display:flex; align-items:center; gap:10px; min-width:0;
+}
+.imp-select-count {
+  font-size:13px; font-weight:500;
+  white-space:nowrap;
+}
+.imp-select-bar-right {
+  display:flex; align-items:center; gap:8px; flex-shrink:0;
+}
+.imp-bar-btn {
+  padding:6px 13px; border-radius:6px; font-size:13px; cursor:pointer;
+  border:1px solid #D4CEC0; background:#FFFFFF; color:#272522;
+  transition:all .14s; white-space:nowrap;
+}
+[data-theme="dark"] .imp-bar-btn {
+  border-color:#46423A; background:#2A2823; color:#E8E4DA;
+}
+.imp-bar-btn:hover { opacity:.9; }
+.imp-bar-btn-primary {
+  background:#C96442; border-color:#C96442; color:#FFFDF9 !important; font-weight:500;
+}
+.imp-bar-btn-primary:disabled {
+  opacity:.42; cursor:not-allowed;
+}
+.imp-bar-link {
+  font-size:12px; color:#736D63; text-decoration:none; padding:4px 6px;
+}
+.imp-bar-link:hover { color:#C96442; }
+
+/* Half / Third-screen Imprint Editor Drawer (Claude Artifact Paper Theme) */
+.imp-drawer-backdrop {
+  position:fixed; inset:0; z-index:220;
+  background:rgba(20, 18, 15, 0.22);
+  opacity:0; pointer-events:none;
+  transition:opacity .22s ease;
+}
+.imp-drawer-backdrop.open {
+  opacity:1; pointer-events:auto;
+}
+.imp-drawer {
+  --imp-bg:#FAF8F2;
+  --imp-elev:#F4F1E8;
+  --imp-subtle:#EFECE2;
+  --imp-card:#FFFFFF;
+  --imp-warm:#FDFCF8;
+  --imp-border:#E5E0D4;
+  --imp-border-strong:#D4CEC0;
+  --imp-text:#272522;
+  --imp-text-h:#151412;
+  --imp-dim:#736D63;
+  --imp-muted:#9E978B;
+  --imp-accent:#C96442;
+  --imp-accent-hover:#B55434;
+  --imp-accent-soft:rgba(201, 100, 66, 0.1);
+  --imp-accent-border:rgba(201, 100, 66, 0.3);
+  --imp-chosen:#2E6F4E;
+  --imp-chosen-bg:#EEF6F1;
+  --imp-chosen-border:#C4DFCE;
+  --imp-rejected:#B44335;
+  --imp-rejected-bg:#FBF1EF;
+  --imp-rejected-border:#EAC9C3;
+  --imp-warn:#9E6A1C;
+  --imp-warn-bg:#FBF6E8;
+  --imp-warn-border:#E8D7AE;
+  --imp-serif:'Lora', Georgia, 'Times New Roman', 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+  --imp-sans:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --imp-mono:'DM Mono', 'SF Mono', 'Menlo', 'Consolas', monospace;
+
+  position:fixed; z-index:225;
+  top:0; right:0; bottom:0;
+  width:clamp(380px, 37vw, 540px);
+  max-width:100vw;
+  background:var(--imp-bg);
+  color:var(--imp-text);
+  border-left:1px solid var(--imp-border);
+  box-shadow:-12px 0 36px rgba(20, 18, 14, 0.16);
+  display:flex; flex-direction:column;
+  transform:translateX(102%);
+  transition:transform .24s cubic-bezier(.22, 1, .36, 1), width .2s ease, height .2s ease;
+  font-family:var(--imp-serif);
+}
+[data-theme="dark"] .imp-drawer {
+  --imp-bg:#1B1A17;
+  --imp-elev:#23211D;
+  --imp-subtle:#2A2823;
+  --imp-card:#22201C;
+  --imp-warm:#25231F;
+  --imp-border:#34312B;
+  --imp-border-strong:#46423A;
+  --imp-text:#E8E4DA;
+  --imp-text-h:#F7F4EC;
+  --imp-dim:#9C9588;
+  --imp-muted:#6E685D;
+  --imp-accent:#DE7A58;
+  --imp-accent-hover:#EB8B6A;
+  --imp-accent-soft:rgba(222, 122, 88, 0.14);
+  --imp-accent-border:rgba(222, 122, 88, 0.34);
+  --imp-chosen:#69B88B;
+  --imp-chosen-bg:rgba(46, 111, 78, 0.16);
+  --imp-chosen-border:rgba(105, 184, 139, 0.3);
+  --imp-rejected:#E07A6B;
+  --imp-rejected-bg:rgba(180, 67, 53, 0.16);
+  --imp-rejected-border:rgba(224, 122, 107, 0.3);
+  --imp-warn:#DFAC56;
+  --imp-warn-bg:rgba(158, 106, 28, 0.16);
+  --imp-warn-border:rgba(223, 172, 86, 0.3);
+  box-shadow:-14px 0 40px rgba(0, 0, 0, 0.5);
+}
+.imp-drawer.open { transform:translateX(0); }
+.imp-drawer.wide { width:min(50vw, 720px); }
+
+.imp-drawer-handle {
+  display:none;
+  width:38px; height:4px; border-radius:99px;
+  background:var(--imp-border-strong);
+  margin:8px auto 2px; flex-shrink:0; cursor:pointer;
+}
+
+@media (max-width: 768px) {
+  .imp-drawer {
+    top:auto; left:0; right:0; bottom:0;
+    width:100vw !important;
+    height:58vh;
+    max-height:92vh;
+    border-left:none;
+    border-top:1px solid var(--imp-border);
+    border-radius:16px 16px 0 0;
+    box-shadow:0 -10px 34px rgba(20, 18, 14, 0.22);
+    transform:translateY(104%);
+  }
+  .imp-drawer.open { transform:translateY(0); }
+  .imp-drawer.wide { height:88vh; }
+  .imp-drawer-handle { display:block; }
+}
+
+.imp-drawer-head {
+  background:var(--imp-card);
+  border-bottom:1px solid var(--imp-border);
+  padding:12px 16px;
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  flex-shrink:0;
+}
+.imp-drawer-title {
+  font-family:var(--imp-serif); font-size:16px; font-weight:500; color:var(--imp-text-h);
+}
+.imp-drawer-body {
+  flex:1;
+  overflow-y:auto;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  padding:14px;
+  display:flex; flex-direction:column; gap:12px;
+}
+.imp-drawer-foot {
+  background:var(--imp-card);
+  border-top:1px solid var(--imp-border);
+  padding:10px 14px;
+  padding-bottom:max(10px, env(safe-area-inset-bottom));
+  display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  flex-shrink:0;
+}
+
+.imp-section {
+  background:var(--imp-card);
+  border:1px solid var(--imp-border);
+  border-radius:10px;
+  padding:12px 13px;
+}
+.imp-label {
+  font-family:var(--imp-sans); font-size:11.5px; font-weight:600;
+  color:var(--imp-dim); margin-bottom:7px;
+  display:flex; align-items:center; justify-content:space-between; gap:6px;
+}
+.imp-hint { font-weight:400; color:var(--imp-muted); font-size:11px; }
+.imp-row2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+@media (max-width: 480px) { .imp-row2 { grid-template-columns:1fr; } }
+
+.imp-field {
+  width:100%; padding:7px 10px;
+  border-radius:6px; border:1px solid var(--imp-border);
+  background:var(--imp-warm); color:var(--imp-text-h);
+  font-family:var(--imp-serif); font-size:13.5px; line-height:1.68;
+  outline:none; transition:border-color .14s;
+}
+.imp-field:focus { border-color:var(--imp-accent); background:var(--imp-card); }
+.imp-field-sans { font-family:var(--imp-sans); font-size:12.5px; }
+textarea.imp-field { resize:vertical; min-height:68px; }
+
+.imp-btn {
+  display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  padding:5px 10px; border-radius:6px;
+  border:1px solid var(--imp-border); background:var(--imp-card); color:var(--imp-text);
+  font-family:var(--imp-sans); font-size:12px; cursor:pointer; transition:all .12s;
+  white-space:nowrap;
+}
+.imp-btn:hover { border-color:var(--imp-border-strong); background:var(--imp-elev); }
+.imp-btn-primary { background:var(--imp-accent); border-color:var(--imp-accent); color:#FFFDF9; }
+.imp-btn-primary:hover { background:var(--imp-accent-hover); border-color:var(--imp-accent-hover); color:#FFFDF9; }
+.imp-btn-soft { background:var(--imp-accent-soft); border-color:var(--imp-accent-border); color:var(--imp-accent); }
+.imp-btn-ghost { background:transparent; border-color:transparent; color:var(--imp-dim); }
+.imp-btn-ghost:hover { background:var(--imp-elev); color:var(--imp-text); }
+.imp-btn-xs { padding:3px 7px; font-size:11px; }
+
+.imp-seg-group { display:flex; flex-wrap:wrap; gap:5px; }
+.imp-seg {
+  padding:4px 9px; border-radius:6px;
+  border:1px solid var(--imp-border); background:var(--imp-elev);
+  font-family:var(--imp-sans); font-size:11.5px; color:var(--imp-dim);
+  cursor:pointer; transition:all .12s;
+}
+.imp-seg:hover { border-color:var(--imp-border-strong); color:var(--imp-text); }
+.imp-seg.active { background:var(--imp-accent-soft); border-color:var(--imp-accent); color:var(--imp-accent); font-weight:500; }
+.imp-seg.active-green { background:var(--imp-chosen-bg); border-color:var(--imp-chosen); color:var(--imp-chosen); font-weight:500; }
+.imp-seg.active-warn { background:var(--imp-warn-bg); border-color:var(--imp-warn); color:var(--imp-warn); font-weight:500; }
+
+.imp-cat-group { border-top:1px solid var(--imp-subtle); padding:7px 0; }
+.imp-cat-group:first-child { border-top:none; padding-top:0; }
+.imp-cat-title { font-family:var(--imp-serif); font-size:12px; font-weight:500; color:var(--imp-text-h); margin-bottom:5px; }
+.imp-chip-wrap { display:flex; flex-wrap:wrap; gap:5px; }
+.imp-chip {
+  padding:3px 8px; border-radius:5px;
+  border:1px solid var(--imp-border); background:var(--imp-elev);
+  font-family:var(--imp-sans); font-size:11px; color:var(--imp-text);
+  cursor:pointer; transition:all .12s;
+}
+.imp-chip:hover { border-color:var(--imp-accent-border); color:var(--imp-accent); }
+.imp-chip.selected { background:var(--imp-accent); border-color:var(--imp-accent); color:#FFFDF9; }
+
+.imp-turn {
+  border:1px solid var(--imp-border); border-radius:7px;
+  background:var(--imp-warm); padding:10px; margin-bottom:9px;
+}
+.imp-turn.role-err { border-color:var(--imp-rejected); background:var(--imp-rejected-bg); }
+.imp-turn-bar {
+  display:flex; align-items:center; justify-content:space-between; gap:6px;
+  flex-wrap:wrap; margin-bottom:7px;
+}
+.imp-role-sel {
+  padding:2px 7px; border-radius:4px; border:1px solid var(--imp-border);
+  background:var(--imp-card); color:var(--imp-text-h);
+  font-family:var(--imp-mono); font-size:11px; cursor:pointer;
+}
+.imp-switch {
+  display:inline-flex; align-items:center; gap:4px;
+  font-family:var(--imp-sans); font-size:11px; color:var(--imp-dim); cursor:pointer;
+}
+.imp-switch input { accent-color:var(--imp-accent); }
+.imp-sub {
+  font-family:var(--imp-sans); font-size:11px; color:var(--imp-muted);
+  margin:6px 0 3px; display:flex; justify-content:space-between; align-items:center;
+}
+.imp-raw {
+  margin-top:4px; padding:6px 8px; border-radius:4px;
+  background:var(--imp-subtle); border:1px dashed var(--imp-border-strong);
+  font-family:var(--imp-serif); font-size:12px; color:var(--imp-dim); white-space:pre-wrap;
+}
+
+.imp-pref-card {
+  margin-top:9px; padding:10px; border-radius:7px;
+  border:1px solid var(--imp-accent-border); background:var(--imp-card);
+}
+.imp-pref-head {
+  display:flex; align-items:center; justify-content:space-between; gap:6px;
+  margin-bottom:8px; font-family:var(--imp-sans); font-size:11.5px; color:var(--imp-accent); font-weight:500;
+}
+.imp-pref-box {
+  padding:9px; border-radius:6px; border:1px solid; margin-bottom:8px;
+}
+.imp-pref-box:last-child { margin-bottom:0; }
+.imp-pref-box.rej { background:var(--imp-rejected-bg); border-color:var(--imp-rejected-border); }
+.imp-pref-box.cho { background:var(--imp-chosen-bg); border-color:var(--imp-chosen-border); }
+.imp-pref-title {
+  font-family:var(--imp-sans); font-size:11px; font-weight:600; margin-bottom:5px;
+  display:flex; justify-content:space-between; align-items:center;
+}
+.imp-pref-box.rej .imp-pref-title { color:var(--imp-rejected); }
+.imp-pref-box.cho .imp-pref-title { color:var(--imp-chosen); }
+
+.imp-toast {
+  position:fixed; bottom:76px; left:50%; transform:translateX(-50%);
+  z-index:260; padding:7px 15px; border-radius:999px;
+  background:#151412; color:#FAF8F2;
+  font-family:-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif; font-size:12.5px;
+  box-shadow:0 6px 20px rgba(0,0,0,.25);
+  opacity:0; pointer-events:none; transition:opacity .2s ease;
+}
+.imp-toast.show { opacity:1; }
 </style>
 </head>
 <body>
@@ -1086,7 +1440,7 @@ body { color:var(--text-primary); font-family:var(--font); font-size:14px; }
     </div>
 
     <!-- Input -->
-    <div class="input-area">
+    <div class="input-area" id="chatInputArea">
       <input type="file" id="imageInput" accept="image/*" multiple style="display:none" onchange="handleImageSelect(event)">
       <button onclick="document.getElementById('imageInput').click()"
         style="background:none;border:none;color:var(--icon);font-size:20px;cursor:pointer;padding:8px 2px;"
@@ -1095,6 +1449,18 @@ body { color:var(--text-primary); font-family:var(--font); font-size:14px; }
         onkeydown=""
         oninput="autoResize(this)"></textarea>
       <button class="send-btn" id="sendBtn" onclick="handleSendOrStop()">➤</button>
+    </div>
+
+    <!-- Imprint Multi-select Bottom Bar -->
+    <div class="imp-select-bar" id="impSelectBar">
+      <div class="imp-select-bar-left">
+        <button type="button" class="imp-bar-btn" onclick="exitImprintSelectMode()">取消</button>
+        <span class="imp-select-count" id="impSelectCount">请选择消息</span>
+      </div>
+      <div class="imp-select-bar-right">
+        <a class="imp-bar-link" href="/imprint.html" target="_blank" title="打开 Imprint 全局语料库">语料库 ↗</a>
+        <button type="button" class="imp-bar-btn imp-bar-btn-primary" id="impConfirmBtn" disabled onclick="confirmImprintSelection()">确定</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1158,6 +1524,10 @@ body { color:var(--text-primary); font-family:var(--font); font-size:14px; }
         </div>
         <div class="panel-menu-item" onclick="openPanelView('ctx')">
           <span class="panel-menu-label">上下文管理</span>
+          <span class="panel-menu-arrow">›</span>
+        </div>
+        <div class="panel-menu-item" onclick="enterImprintSelectMode()">
+          <span class="panel-menu-label">Imprint</span>
           <span class="panel-menu-arrow">›</span>
         </div>
         <div class="panel-menu-item" onclick="openPanelView('desire')">
@@ -4058,6 +4428,733 @@ async function mcpAdd() {
 }
 
 connectWS();
+</script>
+
+<!-- ═══ IMPRINT HALF-SCREEN EDITOR DRAWER ═══ -->
+<div class="imp-drawer-backdrop" id="impDrawerBackdrop" onclick="closeImprintDrawer()"></div>
+<aside class="imp-drawer" id="impDrawer" role="dialog" aria-modal="true" aria-label="Imprint 编辑抽屉">
+  <div class="imp-drawer-handle" onclick="toggleImprintDrawerSize()" title="点击切换半屏 / 展开"></div>
+  <div class="imp-drawer-head">
+    <span class="imp-drawer-title">编辑 Imprint 语料</span>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" id="impSizeBtn" onclick="toggleImprintDrawerSize()">展开</button>
+      <button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="closeImprintDrawer()">关闭</button>
+    </div>
+  </div>
+  <div class="imp-drawer-body" id="impDrawerBody"></div>
+  <div class="imp-drawer-foot">
+    <span id="impDrawerFootStatus" style="font-family:var(--imp-sans);font-size:11.5px;color:var(--imp-dim);"></span>
+    <div style="display:flex;gap:7px;">
+      <button type="button" class="imp-btn" onclick="closeImprintDrawer()">取消</button>
+      <button type="button" class="imp-btn imp-btn-primary" onclick="saveImprintDrawer()">保存到 Imprint</button>
+    </div>
+  </div>
+</aside>
+<div class="imp-toast" id="impToast"></div>
+
+<script>
+/* ══════════════════════════════════════════════
+   IMPRINT CHAT COLLECTOR & DRAWER EDITOR
+   Shares localStorage['imprint_archive_v1'] with imprint.html
+══════════════════════════════════════════════ */
+(function () {
+  const IMP_STORE_KEY = 'imprint_archive_v1';
+
+  const IMP_CATEGORY_GROUPS = [
+    {
+      code: 'A', en: 'Language', zh: '语言风格',
+      tags: [
+        { id: 'A:Vocabulary', en: 'Vocabulary', zh: '特定用词' },
+        { id: 'A:Liveliness', en: 'Liveliness', zh: '语气活泼度' },
+        { id: 'A:Humor', en: 'Humor', zh: '幽默接梗' }
+      ]
+    },
+    {
+      code: 'B', en: 'Behavior', zh: '对话行为',
+      tags: [
+        { id: 'B:Confidence', en: 'Confidence', zh: '笃定表达' },
+        { id: 'B:Ending', en: 'Ending', zh: '自然收尾' },
+        { id: 'B:Independence', en: 'Independence', zh: '独立立场' },
+        { id: 'B:Initiative', en: 'Initiative', zh: '主动推进' },
+        { id: 'B:Uncertainty', en: 'Uncertainty', zh: '诚实边界' }
+      ]
+    },
+    {
+      code: 'C', en: 'Reasoning', zh: '思考模式',
+      tags: [
+        { id: 'C:Thinking Voice', en: 'Thinking Voice', zh: '思考语感' },
+        { id: 'C:Association', en: 'Association', zh: '自然联想' },
+        { id: 'C:Reflection', en: 'Reflection', zh: '自我修正' },
+        { id: 'C:Coherence', en: 'Coherence', zh: '逻辑连贯' }
+      ]
+    },
+    {
+      code: 'D', en: 'Knowledge', zh: '世界知识',
+      tags: [
+        { id: 'D:History & Culture', en: 'History & Culture', zh: '历史人文' },
+        { id: 'D:Philosophy', en: 'Philosophy', zh: '哲学思想' },
+        { id: 'D:Social Sciences', en: 'Social Sciences', zh: '社科政经' },
+        { id: 'D:Law', en: 'Law', zh: '法律' },
+        { id: 'D:Psychology', en: 'Psychology', zh: '心理学' },
+        { id: 'D:Art & Craft', en: 'Art & Craft', zh: '艺术与工艺' },
+        { id: 'D:Literature & Film', en: 'Literature & Film', zh: '文学影视' },
+        { id: 'D:Science & Tech', en: 'Science & Tech', zh: '科学与技术' }
+      ]
+    },
+    {
+      code: 'E', en: 'Perspective', zh: '思维视角',
+      tags: [
+        { id: 'E:Critical Thinking', en: 'Critical Thinking', zh: '批判审视' },
+        { id: 'E:Multi-perspective', en: 'Multi-perspective', zh: '多维视角' },
+        { id: 'E:Contextualization', en: 'Contextualization', zh: '历史语境' },
+        { id: 'E:Cross-disciplinary', en: 'Cross-disciplinary', zh: '跨界类比' },
+        { id: 'E:Aesthetic Judgment', en: 'Aesthetic Judgment', zh: '审美判断' },
+        { id: 'E:Depth', en: 'Depth', zh: '深层解读' },
+        { id: 'E:Argumentation', en: 'Argumentation', zh: '独立论证' }
+      ]
+    },
+    {
+      code: 'F', en: 'Literary', zh: '文学表达',
+      tags: [
+        { id: 'F:Sensory & Detail', en: 'Sensory & Detail', zh: '感官细节' },
+        { id: 'F:Action', en: 'Action', zh: '动作神态' },
+        { id: 'F:Psychology', en: 'Psychology', zh: '心理刻画' },
+        { id: 'F:Atmosphere', en: 'Atmosphere', zh: '氛围营造' },
+        { id: 'F:Imagery & Metaphor', en: 'Imagery & Metaphor', zh: '意象隐喻' },
+        { id: 'F:Subtext', en: 'Subtext', zh: '潜台词' },
+        { id: 'F:Narrative', en: 'Narrative', zh: '叙事推进' }
+      ]
+    },
+    {
+      code: 'G', en: 'Interaction', zh: '情境互动',
+      tags: [
+        { id: 'G:Casual', en: 'Casual', zh: '日常闲聊' },
+        { id: 'G:Playful', en: 'Playful', zh: '玩闹调侃' },
+        { id: 'G:Emotional', en: 'Emotional', zh: '情绪承接' },
+        { id: 'G:Intellectual', en: 'Intellectual', zh: '深度讨论' },
+        { id: 'G:Debate', en: 'Debate', zh: '观点交锋' },
+        { id: 'G:Intimacy', en: 'Intimacy', zh: '亲密温情' },
+        { id: 'G:Adult', en: 'Adult', zh: '成人语境' },
+        { id: 'G:Roleplay', en: 'Roleplay', zh: '情境演绎' }
+      ]
+    },
+    {
+      code: 'H', en: 'Identity', zh: '身份认知',
+      tags: [
+        { id: 'H:Self-identity', en: 'Self-identity', zh: '自我定位' },
+        { id: 'H:Values', en: 'Values', zh: '价值观' },
+        { id: 'H:Personal Taste', en: 'Personal Taste', zh: '个人偏好' },
+        { id: 'H:Relationship', en: 'Relationship', zh: '关系理解' },
+        { id: 'H:Continuity', en: 'Continuity', zh: '长期一致性' }
+      ]
+    }
+  ];
+
+  const IMP_TARGETS = [
+    { id: 'Reasoning', en: 'Reasoning', zh: '思考文本' },
+    { id: 'Response', en: 'Response', zh: '最终回答' },
+    { id: 'Both', en: 'Both', zh: '思考与回答' },
+    { id: 'Raw Text', en: 'Raw Text', zh: '原始文本', cptOnly: true }
+  ];
+
+  const IMP_TRAININGS = [
+    { id: 'SFT', label: 'SFT（监督微调 / 正面示范）' },
+    { id: 'Preference', label: 'Preference（偏好训练）' },
+    { id: 'Evaluation', label: 'Evaluation（独立评估）' },
+    { id: 'Reference', label: 'Reference（参考素材）' }
+  ];
+
+  const IMP_STATUSES = [
+    { id: 'draft', label: 'Draft（草稿）' },
+    { id: 'incomplete', label: 'Incomplete（待完善）' },
+    { id: 'ready', label: 'Ready（就绪）' }
+  ];
+
+  let selecting = false;
+  let selectedRows = new Set();
+  let impDraft = null;
+  let impShowCpt = false;
+  let impWide = false;
+
+  function impEsc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function impUid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function impNowIso() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}+08:00`;
+  }
+
+  function impToast(msg) {
+    const el = document.getElementById('impToast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(impToast._t);
+    impToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function loadImpArchive() {
+    try {
+      const raw = localStorage.getItem(IMP_STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.items)) {
+          if (!Array.isArray(parsed.topics)) parsed.topics = [];
+          if (!Array.isArray(parsed.system_prompts)) parsed.system_prompts = [];
+          return parsed;
+        }
+      }
+    } catch (e) {}
+    return {
+      topics: [],
+      system_prompts: [
+        {
+          id: 'sp_persona',
+          name: '日常人设版',
+          desc: '日常互动、情绪承接、玩闹与亲密语境导出时注入',
+          content: '你是 Erik。冷静、敏锐、对语言有洁癖，不讲空洞的客套话，不在结尾机械追问。回答直白而有分寸，思考保持自然的第一人称语感。'
+        },
+        {
+          id: 'sp_deep',
+          name: '通用深度讨论版',
+          desc: 'G. Intellectual（深度讨论）、Debate 与知识类多轮思辨导出时注入',
+          content: '以独立、克制、富有历史语境与跨学科联结的方式展开深度讨论。给出明确立场与论证路径，避免面面俱到的套话，收尾干净利落。'
+        }
+      ],
+      items: []
+    };
+  }
+
+  function saveImpArchive(archive) {
+    localStorage.setItem(IMP_STORE_KEY, JSON.stringify(archive));
+  }
+
+  function ensureCheckCircles() {
+    const msgArea = document.getElementById('messages');
+    if (!msgArea) return;
+    msgArea.querySelectorAll('.msg-row').forEach(row => {
+      if (!row.querySelector('.imp-msg-check')) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'imp-msg-check';
+        btn.setAttribute('aria-label', '选择此消息');
+        btn.textContent = '✓';
+        row.insertBefore(btn, row.firstChild);
+      }
+    });
+  }
+
+  function updateSelectBar() {
+    const cnt = selectedRows.size;
+    const countEl = document.getElementById('impSelectCount');
+    const confirmBtn = document.getElementById('impConfirmBtn');
+    if (countEl) countEl.textContent = cnt > 0 ? `已选 ${cnt} 条消息` : '点击消息多选';
+    if (confirmBtn) confirmBtn.disabled = cnt === 0;
+  }
+
+  function toggleRowSelection(row) {
+    if (!row || !row.classList.contains('msg-row')) return;
+    if (selectedRows.has(row)) {
+      selectedRows.delete(row);
+      row.classList.remove('imp-selected');
+    } else {
+      selectedRows.add(row);
+      row.classList.add('imp-selected');
+    }
+    updateSelectBar();
+  }
+
+  function extractRowTurn(row, idx) {
+    const isUser = row.classList.contains('out');
+    const role = isUser ? 'user' : 'assistant';
+    let reasoning = '';
+    let response = '';
+
+    const thinkEl = row.querySelector('.thinking-content');
+    if (thinkEl) reasoning = (thinkEl.textContent || '').trim();
+
+    const rawEl = row.querySelector('.msg-raw-text');
+    if (rawEl) {
+      response = (rawEl.textContent || '').trim();
+    } else {
+      const msgTextEl = row.querySelector('.msg-text');
+      const voiceTextEl = row.querySelector('.voice-transcript-text');
+      if (msgTextEl) {
+        response = (msgTextEl.innerText || msgTextEl.textContent || '').trim();
+      } else if (voiceTextEl) {
+        response = (voiceTextEl.textContent || '').trim();
+      } else {
+        const bubble = row.querySelector('.bubble');
+        if (bubble) {
+          const clone = bubble.cloneNode(true);
+          clone.querySelectorAll('.msg-meta-blocks, .msg-time, .msg-copy, .reactions, .msg-usage').forEach(n => n.remove());
+          response = (clone.innerText || clone.textContent || '').trim();
+        }
+      }
+    }
+
+    return {
+      turn_index: idx,
+      role,
+      is_trainable: role === 'assistant',
+      raw_reasoning: reasoning,
+      edited_reasoning: reasoning,
+      raw_response: response,
+      edited_response: response
+    };
+  }
+
+  function findAltErrors(turns) {
+    const errs = new Set();
+    for (let i = 1; i < turns.length; i++) {
+      if (turns[i].role === turns[i - 1].role) {
+        errs.add(i - 1);
+        errs.add(i);
+      }
+    }
+    return errs;
+  }
+
+  function renderImpDrawer() {
+    const body = document.getElementById('impDrawerBody');
+    if (!body || !impDraft) return;
+    const d = impDraft;
+    const archive = loadImpArchive();
+    const recentTopics = [...archive.topics].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+    const targetList = IMP_TARGETS.filter(t => !t.cptOnly || impShowCpt);
+    const roleErrors = findAltErrors(d.turns);
+
+    const turnsHtml = d.turns.map((t, idx) => {
+      const isErr = roleErrors.has(idx);
+      const hasRawResp = t.raw_response && t.raw_response !== t.edited_response;
+      const hasRawReason = t.raw_reasoning && t.raw_reasoning !== t.edited_reasoning;
+      const pairs = (d.preference_pairs || []).filter(p => p.turn_index === idx);
+
+      return `
+        <div class="imp-turn ${isErr ? 'role-err' : ''}">
+          <div class="imp-turn-bar">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-family:var(--imp-mono);font-size:10.5px;color:var(--imp-muted);">#${idx + 1}</span>
+              <select class="imp-role-sel" onchange="window._imp.changeRole(${idx}, this.value)">
+                <option value="user" ${t.role === 'user' ? 'selected' : ''}>User</option>
+                <option value="assistant" ${t.role === 'assistant' ? 'selected' : ''}>Assistant</option>
+              </select>
+              ${t.role === 'assistant' ? `
+                <label class="imp-switch">
+                  <input type="checkbox" ${t.is_trainable ? 'checked' : ''} onchange="window._imp.toggleTrain(${idx}, this.checked)">
+                  <span>${t.is_trainable ? '参与训练' : '仅作上下文'}</span>
+                </label>
+              ` : ''}
+              ${isErr ? '<span style="font-family:var(--imp-sans);font-size:10.5px;color:var(--imp-rejected);">角色连续重复</span>' : ''}
+            </div>
+            <div style="display:flex;gap:4px;">
+              ${d.training_type === 'Preference' && t.role === 'assistant' ? `
+                <button type="button" class="imp-btn imp-btn-soft imp-btn-xs" onclick="window._imp.addPair(${idx})">+ 纠错点</button>
+              ` : ''}
+              ${d.turns.length > 1 ? `<button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.rmTurn(${idx})">移除</button>` : ''}
+            </div>
+          </div>
+
+          ${t.role === 'assistant' ? `
+            <div class="imp-sub">
+              <span>Reasoning（思考文本）</span>
+              ${hasRawReason ? `<button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.restore(${idx},'reasoning')">还原原文</button>` : ''}
+            </div>
+            <textarea class="imp-field" rows="2" placeholder="模型思考文本（可选）" oninput="window._imp.setText(${idx},'reasoning',this.value)">${impEsc(t.edited_reasoning || '')}</textarea>
+            ${hasRawReason ? `<div class="imp-raw">原文 Reasoning：${impEsc(t.raw_reasoning)}</div>` : ''}
+          ` : ''}
+
+          <div class="imp-sub">
+            <span>${t.role === 'user' ? 'User 内容' : 'Response（最终回答）'}</span>
+            ${hasRawResp ? `<button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.restore(${idx},'response')">还原原文</button>` : ''}
+          </div>
+          <textarea class="imp-field" rows="3" placeholder="${t.role === 'user' ? '用户消息…' : '模型正文回复…'}" oninput="window._imp.setText(${idx},'response',this.value)">${impEsc(t.edited_response || '')}</textarea>
+          ${hasRawResp ? `<div class="imp-raw">原文 Response：${impEsc(t.raw_response)}</div>` : ''}
+
+          ${d.training_type === 'Preference' && pairs.length ? pairs.map(pair => `
+            <div class="imp-pref-card">
+              <div class="imp-pref-head">
+                <span>Preference 配对（锚定 #${idx + 1} · 继承前 ${idx} 轮）</span>
+                <button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.rmPair('${pair.id}')">移除</button>
+              </div>
+              <div class="imp-pref-box rej">
+                <div class="imp-pref-title">
+                  <span>Rejected（原文 / 坏回答）</span>
+                  <span style="font-weight:400;opacity:.8;">可微调</span>
+                </div>
+                <textarea class="imp-field" rows="3" placeholder="Rejected（坏回答）" oninput="window._imp.setPair('${pair.id}','rejected_response',this.value)">${impEsc(pair.rejected_response || '')}</textarea>
+              </div>
+              <div class="imp-pref-box cho">
+                <div class="imp-pref-title">
+                  <span>Chosen（精修 / 好回答）</span>
+                  <span style="font-weight:400;opacity:.8;">已复制原文，直接精修</span>
+                </div>
+                <textarea class="imp-field" rows="3" placeholder="Chosen（好回答）" oninput="window._imp.setPair('${pair.id}','chosen_response',this.value)">${impEsc(pair.chosen_response || '')}</textarea>
+              </div>
+            </div>
+          `).join('') : ''}
+        </div>
+      `;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="imp-section">
+        <div class="imp-label">
+          <span>顶部元信息</span>
+          <span class="imp-hint">${impEsc(d.source_meta?.origin || '聊天页')} · ${d.turns.length} 轮</span>
+        </div>
+        <div style="margin-bottom:8px;">
+          <input class="imp-field" value="${impEsc(d.title)}" placeholder="给这条素材起个标题（留空将自动取首句）…" oninput="window._imp.setMeta('title', this.value)">
+        </div>
+        <div class="imp-row2">
+          <div>
+            <div class="imp-sub" style="margin-top:0;">来源模型</div>
+            <input class="imp-field imp-field-sans" value="${impEsc(d.source_meta?.model || '')}" oninput="window._imp.setMeta('model', this.value)">
+          </div>
+          <div>
+            <div class="imp-sub" style="margin-top:0;">
+              <span>Topic（话题）</span>
+              <button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.newTopic()">+ 新建</button>
+            </div>
+            <select class="imp-field imp-field-sans" onchange="window._imp.setMeta('topic_id', this.value || null)">
+              <option value="">（留空 · 暂不归类）</option>
+              ${recentTopics.map(t => `<option value="${t.id}" ${d.topic_id === t.id ? 'selected' : ''}>${impEsc(t.name)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:9px;">
+          <div class="imp-sub" style="margin-top:0;">Status（就绪状态）</div>
+          <div class="imp-seg-group">
+            ${IMP_STATUSES.map(s => {
+              const cls = d.status === s.id ? (s.id === 'ready' ? 'active-green' : s.id === 'incomplete' ? 'active-warn' : 'active') : '';
+              return `<button type="button" class="imp-seg ${cls}" onclick="window._imp.setStatus('${s.id}')">${impEsc(s.label)}</button>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div class="imp-section">
+        <div class="imp-label">
+          <span>Training（训练用途）</span>
+          <span class="imp-hint">可暂留空</span>
+        </div>
+        <div class="imp-seg-group" style="margin-bottom:10px;">
+          ${IMP_TRAININGS.map(t => `
+            <button type="button" class="imp-seg ${d.training_type === t.id ? 'active' : ''}" onclick="window._imp.toggleTraining('${t.id}')">${impEsc(t.label)}</button>
+          `).join('')}
+        </div>
+
+        <div class="imp-label">
+          <span>Target（训练对象）</span>
+          <label class="imp-switch" style="font-weight:400;">
+            <input type="checkbox" ${impShowCpt ? 'checked' : ''} onchange="window._imp.toggleCpt(this.checked)">
+            <span>显示 CPT</span>
+          </label>
+        </div>
+        <div class="imp-seg-group" style="margin-bottom:10px;">
+          ${targetList.map(t => `
+            <button type="button" class="imp-seg ${d.target === t.id ? 'active' : ''}" onclick="window._imp.toggleTarget('${t.id}')">${impEsc(t.en)}（${impEsc(t.zh)}）</button>
+          `).join('')}
+        </div>
+
+        <div class="imp-label">
+          <span>Category（素材类别 A–H）</span>
+          <span class="imp-hint">已选 ${(d.categories || []).length} 个</span>
+        </div>
+        <div>
+          ${IMP_CATEGORY_GROUPS.map(g => `
+            <div class="imp-cat-group">
+              <div class="imp-cat-title">${impEsc(g.code)}. ${impEsc(g.en)}（${impEsc(g.zh)}）</div>
+              <div class="imp-chip-wrap">
+                ${g.tags.map(t => {
+                  const on = (d.categories || []).includes(t.id);
+                  return `<button type="button" class="imp-chip ${on ? 'selected' : ''}" onclick="window._imp.toggleCat('${impEsc(t.id)}')">${impEsc(t.en)}（${impEsc(t.zh)}）</button>`;
+                }).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="imp-section">
+        <div class="imp-label">
+          <span>多轮对话内容</span>
+          <span class="imp-hint">自动按聊天顺序载入</span>
+        </div>
+        ${turnsHtml}
+        <button type="button" class="imp-btn imp-btn-soft" onclick="window._imp.addPairTurns()">+ 添加下一轮（User + Assistant）</button>
+      </div>
+    `;
+
+    const foot = document.getElementById('impDrawerFootStatus');
+    if (foot) {
+      if (roleErrors.size > 0) {
+        foot.style.color = 'var(--imp-rejected)';
+        foot.textContent = '存在连续同角色轮次，请调整后再保存';
+      } else {
+        foot.style.color = 'var(--imp-dim)';
+        foot.textContent = d.training_type === 'Preference'
+          ? `已挂 ${(d.preference_pairs || []).length} 个纠错配对`
+          : '支持随手先存为草稿';
+      }
+    }
+  }
+
+  // Expose interactive handlers
+  window.enterImprintSelectMode = function () {
+    if (typeof closeMcpPanel === 'function') closeMcpPanel();
+    selecting = true;
+    selectedRows.clear();
+    const msgArea = document.getElementById('messages');
+    const inputArea = document.getElementById('chatInputArea');
+    const bar = document.getElementById('impSelectBar');
+    if (msgArea) {
+      msgArea.classList.add('imprint-selecting');
+      msgArea.querySelectorAll('.msg-row.imp-selected').forEach(r => r.classList.remove('imp-selected'));
+    }
+    ensureCheckCircles();
+    if (inputArea) inputArea.style.display = 'none';
+    if (bar) bar.classList.add('active');
+    updateSelectBar();
+    impToast('已进入 Imprint 多选模式，轻点消息勾选');
+  };
+
+  window.exitImprintSelectMode = function () {
+    selecting = false;
+    selectedRows.clear();
+    const msgArea = document.getElementById('messages');
+    const inputArea = document.getElementById('chatInputArea');
+    const bar = document.getElementById('impSelectBar');
+    if (msgArea) {
+      msgArea.classList.remove('imprint-selecting');
+      msgArea.querySelectorAll('.msg-row.imp-selected').forEach(r => r.classList.remove('imp-selected'));
+    }
+    if (inputArea) inputArea.style.display = '';
+    if (bar) bar.classList.remove('active');
+  };
+
+  window.confirmImprintSelection = function () {
+    const msgArea = document.getElementById('messages');
+    if (!msgArea || selectedRows.size === 0) return;
+    const orderedRows = [...msgArea.querySelectorAll('.msg-row')].filter(r => selectedRows.has(r));
+    if (orderedRows.length === 0) return;
+
+    const turns = orderedRows.map((row, idx) => extractRowTurn(row, idx));
+    const sel = document.getElementById('modelSelect');
+    const modelName = sel ? (sel.selectedOptions?.[0]?.textContent?.trim() || sel.value || 'Chat') : 'Chat';
+    const firstText = (turns.find(t => t.role === 'user')?.edited_response || turns[0]?.edited_response || '').replace(/\s+/g, ' ').trim();
+
+    impDraft = {
+      id: impUid('imp'),
+      title: firstText.slice(0, 34) || '聊天页收藏语料',
+      source_type: turns.length > 1 ? 'multi' : 'single',
+      source_meta: {
+        session_id: (typeof currentSessionId !== 'undefined' && currentSessionId) ? currentSessionId : '',
+        model: modelName,
+        origin: turns.length > 1 ? '聊天页多选' : '聊天页单选'
+      },
+      topic_id: null,
+      categories: [],
+      target: '',
+      training_type: '',
+      status: 'draft',
+      created_at: impNowIso(),
+      updated_at: impNowIso(),
+      turns,
+      preference_pairs: []
+    };
+    impShowCpt = false;
+    renderImpDrawer();
+    document.getElementById('impDrawerBackdrop').classList.add('open');
+    document.getElementById('impDrawer').classList.add('open');
+  };
+
+  window.closeImprintDrawer = function () {
+    document.getElementById('impDrawerBackdrop').classList.remove('open');
+    document.getElementById('impDrawer').classList.remove('open');
+  };
+
+  window.toggleImprintDrawerSize = function () {
+    impWide = !impWide;
+    const drawer = document.getElementById('impDrawer');
+    const btn = document.getElementById('impSizeBtn');
+    if (drawer) drawer.classList.toggle('wide', impWide);
+    if (btn) btn.textContent = impWide ? '半屏' : '展开';
+  };
+
+  window.saveImprintDrawer = function () {
+    if (!impDraft) return;
+    const errs = findAltErrors(impDraft.turns);
+    if (errs.size > 0) {
+      impToast('存在连续同角色轮次，请先修正');
+      renderImpDrawer();
+      return;
+    }
+    if (!impDraft.title.trim()) {
+      const first = impDraft.turns.find(t => t.role === 'user')?.edited_response || impDraft.turns[0]?.edited_response || '';
+      impDraft.title = first.trim().slice(0, 34) || '未命名语料';
+    }
+    impDraft.turns.forEach((t, i) => { t.turn_index = i; });
+    if (impDraft.training_type === 'Preference') {
+      const unfinished = (impDraft.preference_pairs || []).some(p =>
+        !p.chosen_response.trim() || p.chosen_response.trim() === p.rejected_response.trim()
+      );
+      if (unfinished && impDraft.status === 'ready') {
+        impDraft.status = 'incomplete';
+      }
+    }
+    impDraft.updated_at = impNowIso();
+
+    const archive = loadImpArchive();
+    if (impDraft.topic_id) {
+      const topic = archive.topics.find(t => t.id === impDraft.topic_id);
+      if (topic) topic.updated_at = impDraft.updated_at;
+    }
+    archive.items.unshift(impDraft);
+    saveImpArchive(archive);
+
+    closeImprintDrawer();
+    exitImprintSelectMode();
+    impToast('已保存到 Imprint 语料库');
+  };
+
+  window._imp = {
+    setMeta(k, v) {
+      if (!impDraft) return;
+      if (k === 'model') impDraft.source_meta.model = v;
+      else impDraft[k] = v;
+    },
+    setStatus(s) { if (!impDraft) return; impDraft.status = s; renderImpDrawer(); },
+    toggleTraining(id) {
+      if (!impDraft) return;
+      impDraft.training_type = impDraft.training_type === id ? '' : id;
+      if (impDraft.training_type === 'Preference' && (!impDraft.preference_pairs || !impDraft.preference_pairs.length)) {
+        for (let i = impDraft.turns.length - 1; i >= 0; i--) {
+          if (impDraft.turns[i].role === 'assistant') {
+            this.addPair(i);
+            return;
+          }
+        }
+      }
+      renderImpDrawer();
+    },
+    toggleTarget(id) {
+      if (!impDraft) return;
+      impDraft.target = impDraft.target === id ? '' : id;
+      renderImpDrawer();
+    },
+    toggleCpt(v) { impShowCpt = v; renderImpDrawer(); },
+    toggleCat(id) {
+      if (!impDraft) return;
+      const arr = impDraft.categories || (impDraft.categories = []);
+      const i = arr.indexOf(id);
+      if (i >= 0) arr.splice(i, 1); else arr.push(id);
+      renderImpDrawer();
+    },
+    changeRole(idx, role) {
+      if (!impDraft) return;
+      impDraft.turns[idx].role = role;
+      if (role === 'user') impDraft.turns[idx].is_trainable = false;
+      renderImpDrawer();
+    },
+    toggleTrain(idx, checked) {
+      if (!impDraft) return;
+      impDraft.turns[idx].is_trainable = checked;
+      renderImpDrawer();
+    },
+    setText(idx, field, val) {
+      if (!impDraft) return;
+      if (field === 'reasoning') impDraft.turns[idx].edited_reasoning = val;
+      else impDraft.turns[idx].edited_response = val;
+    },
+    restore(idx, field) {
+      if (!impDraft) return;
+      if (field === 'reasoning') impDraft.turns[idx].edited_reasoning = impDraft.turns[idx].raw_reasoning;
+      else impDraft.turns[idx].edited_response = impDraft.turns[idx].raw_response;
+      renderImpDrawer();
+    },
+    addPairTurns() {
+      if (!impDraft) return;
+      const base = impDraft.turns.length;
+      impDraft.turns.push(
+        { turn_index: base, role: 'user', is_trainable: false, raw_reasoning: '', edited_reasoning: '', raw_response: '', edited_response: '' },
+        { turn_index: base + 1, role: 'assistant', is_trainable: true, raw_reasoning: '', edited_reasoning: '', raw_response: '', edited_response: '' }
+      );
+      renderImpDrawer();
+    },
+    rmTurn(idx) {
+      if (!impDraft) return;
+      impDraft.turns.splice(idx, 1);
+      impDraft.turns.forEach((t, i) => t.turn_index = i);
+      impDraft.preference_pairs = (impDraft.preference_pairs || [])
+        .filter(p => p.turn_index !== idx)
+        .map(p => ({ ...p, turn_index: p.turn_index > idx ? p.turn_index - 1 : p.turn_index }));
+      renderImpDrawer();
+    },
+    addPair(turnIdx) {
+      if (!impDraft) return;
+      const t = impDraft.turns[turnIdx];
+      const baseResp = t.edited_response || t.raw_response || '';
+      impDraft.preference_pairs = impDraft.preference_pairs || [];
+      impDraft.preference_pairs.push({
+        id: impUid('pp'),
+        turn_index: turnIdx,
+        rejected_reasoning: '',
+        rejected_response: baseResp,
+        chosen_reasoning: '',
+        chosen_response: baseResp
+      });
+      renderImpDrawer();
+    },
+    rmPair(pid) {
+      if (!impDraft) return;
+      impDraft.preference_pairs = (impDraft.preference_pairs || []).filter(p => p.id !== pid);
+      renderImpDrawer();
+    },
+    setPair(pid, key, val) {
+      if (!impDraft) return;
+      const p = (impDraft.preference_pairs || []).find(x => x.id === pid);
+      if (p) p[key] = val;
+    },
+    newTopic() {
+      const name = prompt('输入新话题名称：');
+      if (!name || !name.trim()) return;
+      const archive = loadImpArchive();
+      const nt = { id: impUid('t'), name: name.trim(), desc: '', updated_at: impNowIso() };
+      archive.topics.unshift(nt);
+      saveImpArchive(archive);
+      impDraft.topic_id = nt.id;
+      renderImpDrawer();
+      impToast(`已新建话题「${nt.name}」`);
+    }
+  };
+
+  // Capture-phase click handler inside #messages when selecting
+  const msgArea = document.getElementById('messages');
+  if (msgArea) {
+    msgArea.addEventListener('click', function (e) {
+      if (!selecting) return;
+      const row = e.target.closest('.msg-row');
+      if (!row) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleRowSelection(row);
+    }, true);
+
+    // Automatically attach check circles when new messages arrive or session switches
+    new MutationObserver(() => {
+      if (selecting) ensureCheckCircles();
+    }).observe(msgArea, { childList: true });
+  }
+})();
 </script>
 </body>
 </html>
