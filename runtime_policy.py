@@ -13,6 +13,8 @@ def forge_route(runtime: str, model: str) -> dict[str, str]:
     """Return the only verifier/backend allowed for a source session route."""
     if runtime == "devin":
         verifier = "devin-acp"
+    elif runtime == "antigravity":
+        verifier = "antigravity-acp"
     elif runtime in ("subscription", "openrouter"):
         verifier = "claude-tmux"
     else:

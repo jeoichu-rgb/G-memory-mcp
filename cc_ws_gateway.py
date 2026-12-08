@@ -89,6 +89,14 @@ from devin_acp import (
     extract_usage as extract_devin_usage,
     normalize_mcp_servers,
 )
+from antigravity_acp import (
+    AntigravityAcpClient,
+    AntigravityAcpError,
+    AntigravityModelUnavailable,
+    DEFAULT_ANTIGRAVITY_CONTEXT_WINDOW,
+    cache_read_tokens as antigravity_cache_read_tokens,
+    extract_usage as extract_antigravity_usage,
+)
 from devin_usage import DevinUsageProbe, DevinUsageProbeError
 from devin_mcp_config import (
     DEFAULT_DEVIN_MCP_ALLOWLIST,
@@ -223,6 +231,7 @@ SKIP_AUTO_SESSION_DIARY = os.getenv(
 SESSION_DIARY_DIR = Path(CC_CWD) / "session_diaries"
 SESSION_DIARY_DIR.mkdir(parents=True, exist_ok=True)
 DEVIN_FORGE_DIR = Path(CC_CWD) / "devin_forge_context"
+ANTIGRAVITY_FORGE_DIR = Path(CC_CWD) / "antigravity_forge_context"
 DEVIN_FORGE_DIR.mkdir(parents=True, exist_ok=True)
 
 # DeepSeek API for context summarization (same key as claude_memory.py)
@@ -462,6 +471,9 @@ _devin_scheduler_lock = asyncio.Lock()
 _devin_background_lock = asyncio.Lock()
 _devin_background_session_id: str | None = None
 _devin_background_job: str | None = None
+_antigravity_background_lock = asyncio.Lock()
+_antigravity_background_session_id: str | None = None
+_antigravity_background_job: str | None = None
 channel_ws = None  # legacy
 _channel_lock = asyncio.Lock()
 
@@ -482,12 +494,20 @@ _ch_req: _ChannelReq | None = None
 SUBSCRIPTION_RUNTIME = "subscription"
 OPENROUTER_RUNTIME = "openrouter"
 DEVIN_RUNTIME = "devin"
+ANTIGRAVITY_RUNTIME = "antigravity"
 OPENROUTER_MODEL_PREFIX = "openrouter:"
 DEVIN_MODEL_PREFIX = "devin:"
+ANTIGRAVITY_MODEL_PREFIX = "antigravity:"
 OPENROUTER_MODEL_ID = "anthropic/claude-opus-4.6"
 OPENROUTER_CLAUDE_MODEL = OPENROUTER_MODEL_ID
 DEVIN_MODEL_ID = "claude-opus-4-6-thinking"
 DEVIN_FRONTEND_MODEL = DEVIN_MODEL_PREFIX + DEVIN_MODEL_ID
+ANTIGRAVITY_MODEL_ID = os.getenv("ANTIGRAVITY_MODEL_ID", "gemini-4-neon")
+ANTIGRAVITY_FRONTEND_MODEL = ANTIGRAVITY_MODEL_PREFIX + ANTIGRAVITY_MODEL_ID
+ANTIGRAVITY_BINARY = os.getenv("ANTIGRAVITY_BINARY", "/root/.local/bin/agy")
+ANTIGRAVITY_USER = os.getenv("ANTIGRAVITY_USER", "")
+ANTIGRAVITY_HOME = os.getenv("ANTIGRAVITY_HOME", "/root")
+ANTIGRAVITY_CONTEXT_DISPLAY_WINDOW = 200_000
 DEVIN_BINARY = os.getenv("DEVIN_BINARY", "/home/erik/.local/bin/devin")
 DEVIN_USER = os.getenv("DEVIN_USER", "erik")
 DEVIN_HOME = os.getenv("DEVIN_HOME", f"/home/{DEVIN_USER}")
@@ -519,7 +539,16 @@ def _runtime_for_model(model: str) -> str:
         return OPENROUTER_RUNTIME
     if value.startswith(DEVIN_MODEL_PREFIX):
         return DEVIN_RUNTIME
+    if value.startswith("antigravity:"):
+        return "antigravity"
     return SUBSCRIPTION_RUNTIME
+
+
+def _antigravity_model_id(model: str) -> str:
+    value = (model or "").strip()
+    if value.startswith(ANTIGRAVITY_MODEL_PREFIX):
+        value = value[len(ANTIGRAVITY_MODEL_PREFIX):]
+    return value or ANTIGRAVITY_MODEL_ID
 
 
 def _session_turn_limit(model: str) -> int:
@@ -2188,14 +2217,20 @@ def _resolve_turn_cost(session, usage: dict, reported_cost: float) -> float:
 
 def _message_usage_meta(session, usage: dict, cost: float) -> dict | None:
     runtime = getattr(session, "runtime", _runtime_for_model(session.model))
-    if runtime not in (OPENROUTER_RUNTIME, DEVIN_RUNTIME):
+    if runtime not in (OPENROUTER_RUNTIME, DEVIN_RUNTIME, "antigravity"):
         return None
     return {
         "runtime": runtime,
         "model": (
             session.devin_model_actual or DEVIN_MODEL_ID
             if runtime == DEVIN_RUNTIME
-            else _claude_model_id(session.model)
+            else (
+                getattr(session, "antigravity_model_actual", "")
+                or str(session.model or "").removeprefix("antigravity:")
+                or "gemini-4-neon"
+                if runtime == "antigravity"
+                else _claude_model_id(session.model)
+            )
         ),
         "usage": usage,
         "cost": cost,
@@ -2255,6 +2290,7 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
     the number of calls in the turn."""
     runtime = getattr(session, "runtime", _runtime_for_model(session.model))
     is_devin = runtime == DEVIN_RUNTIME
+    is_agy = runtime == "antigravity"
     return {
         "sessionId": session.id,
         "usage": turn_usage,
@@ -2263,12 +2299,20 @@ def _usage_ws_payload(session, turn_usage, turn_cost, context_usage=None):
         "runtime": runtime,
         "model": (
             session.devin_model_actual or DEVIN_MODEL_ID
-            if is_devin else _claude_model_id(session.model)
+            if is_devin
+            else (
+                getattr(session, "antigravity_model_actual", "")
+                or str(session.model or "").removeprefix("antigravity:")
+                or "gemini-4-neon"
+                if is_agy
+                else _claude_model_id(session.model)
+            )
         ),
         "cache_hit_rate": round(_cache_hit_rate(turn_usage), 1),
         "cost_estimated": runtime == OPENROUTER_RUNTIME,
         "context_window": (
             session.devin_context_window if is_devin else
+            200_000 if is_agy else
             (THUNDER_CONTEXT_TOKENS if session.model == THUNDER_MODEL_ROUTE else
              128_000 if is_4o(session.model) else 200_000)
         ),
@@ -2476,6 +2520,11 @@ def save_session_meta(session: "Session"):
         "devin_cumulative_cost": session.devin_cumulative_cost,
         "devin_cost_currency": session.devin_cost_currency,
         "devin_config_options": session.devin_config_options,
+        "antigravity_session_id": session.antigravity_session_id,
+        "antigravity_model_actual": session.antigravity_model_actual,
+        "antigravity_context_used": session.antigravity_context_used,
+        "antigravity_context_window": session.antigravity_context_window,
+        "antigravity_config_options": session.antigravity_config_options,
         "forge_context_path": session.forge_context_path,
         "forge_context_injected": session.forge_context_injected,
         "turn_count": session.turn_count,
@@ -2579,6 +2628,14 @@ async def _broadcast_session_history(
         "session_max_turns": _session_turn_limit(session.model),
         "boundary_due": session.boundary_due,
     }
+    if session.runtime == "antigravity":
+        payload["context_window"] = 200_000
+        payload["context_size"] = {
+            "input_tokens": getattr(session, "antigravity_context_used", 0),
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
     stale: list[int] = []
     for key, (client_ws, sid) in list(_frontend_ws_sessions.items()):
         if client_ws is exclude or sid != session.id:
@@ -2663,6 +2720,19 @@ def load_all_sessions() -> list["Session"]:
             session.devin_config_options = (
                 meta.get("devin_config_options")
                 if isinstance(meta.get("devin_config_options"), list)
+                else []
+            )
+            session.antigravity_session_id = meta.get("antigravity_session_id")
+            session.antigravity_model_actual = meta.get("antigravity_model_actual", "")
+            session.antigravity_context_used = int(
+                meta.get("antigravity_context_used", 0) or 0
+            )
+            session.antigravity_context_window = int(
+                meta.get("antigravity_context_window", 1048576) or 1048576
+            )
+            session.antigravity_config_options = (
+                meta.get("antigravity_config_options")
+                if isinstance(meta.get("antigravity_config_options"), list)
                 else []
             )
             session.forge_context_path = meta.get("forge_context_path", "")
@@ -5142,11 +5212,174 @@ async def run_devin_background_oneshot(
             _devin_background_job = None
 
 
+async def _cancel_antigravity_background_for_user() -> None:
+    if (not _antigravity_background_session_id
+            or _antigravity_client is None
+            or not _antigravity_client.running):
+        return
+    try:
+        await _antigravity_client.cancel(_antigravity_background_session_id)
+        log.info(
+            "Cancelled Antigravity background %s for user message (session=%s)",
+            _antigravity_background_job or "turn",
+            _antigravity_background_session_id,
+        )
+    except Exception as exc:
+        log.warning("Failed to cancel Antigravity background turn: %s", exc)
+
+
+async def run_antigravity_background_oneshot(
+    prompt: str, session: "Session", max_turns=None, job: str | None = None,
+) -> tuple[str, str, list[str], dict | None]:
+    """Run patrol/desire/pebbling/alarm/call_followup in the bound Antigravity session."""
+    del max_turns
+    global _antigravity_background_session_id, _antigravity_background_job
+    if (not _session_is_registered(session)
+            or not session.antigravity_session_id
+            or _antigravity_background_lock.locked()
+            or _user_msg_active or session._in_call):
+        return "", "", [], None
+
+    text_parts: list[str] = []
+    thinking_parts: list[str] = []
+    tools: list[str] = []
+    latest_usage: dict = {}
+    last_cached_tokens = None
+    cancelled = False
+    client = _get_antigravity_client()
+    target_model = _antigravity_model_id(session.model)
+
+    async def on_update(update: dict):
+        nonlocal latest_usage, last_cached_tokens, cancelled
+        if _user_msg_active and not cancelled:
+            cancelled = True
+            await client.cancel(session.antigravity_session_id)
+            return
+        kind = str(
+            update.get("sessionUpdate")
+            or update.get("session_update")
+            or update.get("type")
+            or ""
+        )
+        if kind == "agent_message_chunk":
+            chunk = _devin_chunk_text(update)
+            if chunk:
+                text_parts.append(chunk)
+        elif kind == "agent_thought_chunk":
+            chunk = _devin_chunk_text(update)
+            if chunk:
+                thinking_parts.append(chunk)
+        elif kind == "tool_call":
+            tools.append(str(_devin_tool_block(update).get("name") or "tool"))
+        elif kind == "usage_update":
+            latest_usage = extract_antigravity_usage(update)
+            if latest_usage["cached_input_tokens"] is not None:
+                last_cached_tokens = latest_usage["cached_input_tokens"]
+            if latest_usage["context_used"]:
+                session.antigravity_context_used = latest_usage["context_used"]
+            if latest_usage["context_size"]:
+                session.antigravity_context_window = latest_usage["context_size"]
+
+    async with _antigravity_background_lock:
+        if _user_msg_active:
+            return "", "", [], None
+        _antigravity_background_session_id = session.antigravity_session_id
+        _antigravity_background_job = job
+        try:
+            try:
+                result = await client.prompt(
+                    session.antigravity_session_id, prompt, on_update
+                )
+            except AntigravityAcpError as exc:
+                err_low = str(exc).casefold()
+                if ("session" not in err_low and "not found" not in err_low) or _user_msg_active:
+                    raise
+                client.forget(session.antigravity_session_id)
+                text_parts.clear()
+                thinking_parts.clear()
+                tools.clear()
+                latest_usage = {}
+                last_cached_tokens = None
+                loaded = await client.load_session(
+                    session.antigravity_session_id,
+                    mcp_servers=[],
+                    model=target_model,
+                )
+                session.antigravity_config_options = _devin_config_options(loaded)
+                session.antigravity_model_actual = (
+                    _devin_actual_model(loaded) or target_model
+                )
+                await client.ensure_turbo_mode(session.antigravity_session_id, loaded)
+                await client.set_effort(
+                    session.antigravity_session_id, session.effort, loaded
+                )
+                if _user_msg_active:
+                    return "", "", [], None
+                result = await client.prompt(
+                    session.antigravity_session_id, prompt, on_update
+                )
+
+            if not _session_is_registered(session):
+                return "", "", [], None
+            raw_usage = result.usage
+            cached_tokens = antigravity_cache_read_tokens(raw_usage)
+            if cached_tokens is None:
+                cached_tokens = last_cached_tokens
+            turn_usage = {
+                "input_tokens": int(
+                    raw_usage.get("inputTokens")
+                    or raw_usage.get("input_tokens")
+                    or latest_usage.get("input_tokens")
+                    or 0
+                ),
+                "output_tokens": int(
+                    raw_usage.get("outputTokens")
+                    or raw_usage.get("output_tokens")
+                    or latest_usage.get("output_tokens")
+                    or 0
+                ),
+                "cache_read_input_tokens": cached_tokens or 0,
+                "cache_creation_input_tokens": int(
+                    raw_usage.get("cachedWriteTokens")
+                    or latest_usage.get("cache_creation_input_tokens")
+                    or 0
+                ),
+            }
+            if any(turn_usage.values()):
+                _accumulate_session_usage(session, turn_usage, 0.0)
+            completed = result.stop_reason == "end_turn" and not cancelled
+            save_session_meta(session)
+            text = "".join(text_parts).strip()
+            if cancelled:
+                log.info("Antigravity background %s yielded to user", job or "turn")
+                return "", "", [], None
+            log.info(
+                "Antigravity background %s: stop=%s text=%s tools=%s",
+                job or "turn", result.stop_reason, text[:120], tools,
+            )
+            return (
+                text, "".join(thinking_parts), list(dict.fromkeys(tools)),
+                {**turn_usage, "cache_read_input_tokens": cached_tokens}
+                if completed else None,
+            )
+        except Exception as exc:
+            log.warning("Antigravity background %s failed: %s", job or "turn", exc)
+            return "", "", [], None
+        finally:
+            _antigravity_background_session_id = None
+            _antigravity_background_job = None
+
+
 async def run_background_oneshot(
     prompt: str, session: "Session", max_turns=None, job: str | None = None,
 ) -> tuple:
     if session.runtime == DEVIN_RUNTIME:
         text, thinking, tools, _usage = await run_devin_background_oneshot(
+            prompt, session, max_turns=max_turns, job=job
+        )
+        return text, thinking, tools
+    if session.runtime == ANTIGRAVITY_RUNTIME:
+        text, thinking, tools, _usage = await run_antigravity_background_oneshot(
             prompt, session, max_turns=max_turns, job=job
         )
         return text, thinking, tools
@@ -7010,6 +7243,11 @@ async def chat_stop_signal(request: Request):
         await _devin_client.cancel(s.devin_session_id)
         log.info("Chat stop: ACP cancel sent to Devin (session %s)", sid)
         return JSONResponse({"status": "ok", "acp_cancel": True})
+    if (s and s.runtime == ANTIGRAVITY_RUNTIME and s.antigravity_session_id
+            and _antigravity_client is not None and _antigravity_client.running):
+        await _antigravity_client.cancel(s.antigravity_session_id)
+        log.info("Chat stop: ACP cancel sent to Antigravity (session %s)", sid)
+        return JSONResponse({"status": "ok", "acp_cancel": True})
     # Only poke Esc mid-turn (or forced). On an idle CLI a stray Esc is at
     # best a no-op and repeated ones can open the history-jump menu.
     if (_user_msg_active or force) and await tmux_is_running():
@@ -7086,6 +7324,11 @@ class Session:
         self.devin_cumulative_cost = 0.0
         self.devin_cost_currency = "USD"
         self.devin_config_options: list[dict] = []
+        self.antigravity_session_id: str | None = None
+        self.antigravity_model_actual = ""
+        self.antigravity_context_used = 0
+        self.antigravity_context_window = 1048576
+        self.antigravity_config_options: list[dict] = []
         # A Devin Forge stores diary + recent context outside metadata and
         # prepends it atomically to the first real prompt in the new session.
         self.forge_context_path = ""
@@ -7173,7 +7416,11 @@ class Session:
             "backend_session_id": (
                 self.devin_session_id
                 if self.runtime == DEVIN_RUNTIME
-                else self.cc_session_id
+                else (
+                    self.antigravity_session_id
+                    if self.runtime == "antigravity"
+                    else self.cc_session_id
+                )
             ),
             "turn_count": self.turn_count,
             "session_max_turns": _session_turn_limit(self.model),
@@ -7202,6 +7449,8 @@ def _session_backend_id(session: Session | None) -> str | None:
         return None
     if session.runtime == DEVIN_RUNTIME:
         return session.devin_session_id
+    if session.runtime == "antigravity":
+        return getattr(session, "antigravity_session_id", None)
     return session.cc_session_id
 
 
@@ -7231,6 +7480,177 @@ def _set_dashboard_session(session: Session) -> None:
 
 
 _devin_client: DevinAcpClient | None = None
+_antigravity_client: AntigravityAcpClient | None = None
+
+
+def _get_antigravity_client() -> AntigravityAcpClient:
+    global _antigravity_client
+    if _antigravity_client is None:
+        _antigravity_client = AntigravityAcpClient(
+            binary=ANTIGRAVITY_BINARY,
+            model=ANTIGRAVITY_MODEL_ID,
+            cwd=CC_CWD,
+            run_as_user=ANTIGRAVITY_USER,
+            home=ANTIGRAVITY_HOME,
+            turbo=True,
+        )
+    return _antigravity_client
+
+
+async def _create_antigravity_session(session: Session, callback=None) -> dict:
+    client = _get_antigravity_client()
+    target_model = _antigravity_model_id(session.model)
+    result = await client.new_session(
+        callback, mcp_servers=[], model=target_model
+    )
+    session.antigravity_session_id = str(
+        result.get("sessionId") or result.get("session_id") or ""
+    )
+    session.antigravity_config_options = _devin_config_options(result)
+    session.antigravity_model_actual = (
+        _devin_actual_model(result) or target_model
+    )
+    session.transcript_runtime = ANTIGRAVITY_RUNTIME
+    await client.ensure_turbo_mode(session.antigravity_session_id, result)
+    await client.set_effort(
+        session.antigravity_session_id, session.effort, result
+    )
+    save_session_meta(session)
+    _sync_background_binding(session)
+    log.info(
+        "Antigravity session bound: gateway=%s agy=%s model=%s effort=%s turbo=True",
+        session.id, session.antigravity_session_id,
+        session.antigravity_model_actual, session.effort,
+    )
+    return result
+
+
+def _write_antigravity_forge_bundle(
+    session: Session, diary_text: str, recent_dialogue: str
+) -> str:
+    ANTIGRAVITY_FORGE_DIR.mkdir(parents=True, exist_ok=True)
+    parts = [
+        "[context-forge] 这是上一个对话窗口裁剪后的继承上下文，请自然承接，不要复述本说明。"
+    ]
+    if diary_text.strip():
+        parts.append(
+            "═══ 历史日记（完整保留）═══\n"
+            f"<!--DEVIN_FORGE_DIARY_BEGIN-->\n{diary_text.strip()}\n<!--DEVIN_FORGE_DIARY_END-->"
+        )
+    if recent_dialogue.strip():
+        parts.append(f"═══ 最近对话（约15k内完整消息）═══\n{recent_dialogue.strip()}")
+    path = ANTIGRAVITY_FORGE_DIR / f"{session.id}.md"
+    path.write_text("\n\n".join(parts), encoding="utf-8")
+    return str(path)
+
+
+async def _verify_antigravity_forge(session: Session) -> dict:
+    """Confirm the freshly created Antigravity ACP session responds OK."""
+    parts: list[str] = []
+    client = _get_antigravity_client()
+
+    async def collect(update: dict):
+        kind = str(
+            update.get("sessionUpdate")
+            or update.get("session_update")
+            or update.get("type")
+            or ""
+        )
+        if kind == "agent_message_chunk":
+            chunk = _devin_chunk_text(update)
+            if chunk:
+                parts.append(chunk)
+        elif kind == "usage_update":
+            usage = extract_antigravity_usage(update)
+            if usage["context_used"]:
+                session.antigravity_context_used = usage["context_used"]
+            if usage["context_size"]:
+                session.antigravity_context_window = usage["context_size"]
+
+    prompt = (
+        "[context-forge] 新窗口连通性校验：请只回复 OK，不要调用工具，"
+        "完整继承材料会在下一条消息送达。"
+    )
+    result = await client.prompt(session.antigravity_session_id, prompt, collect)
+    reply = "".join(parts).strip()
+    if result.stop_reason != "end_turn" or not reply:
+        return {
+            "ok": False,
+            "error": (
+                f"Antigravity 新窗口验证失败：stop={result.stop_reason or 'empty'}"
+            ),
+        }
+    return {"ok": True, "reply": reply[:120], "stop_reason": result.stop_reason}
+
+
+def _discard_unpublished_antigravity_session(session: Session) -> None:
+    if session.antigravity_session_id and _antigravity_client is not None:
+        _antigravity_client.forget(session.antigravity_session_id)
+    if session.forge_context_path:
+        Path(session.forge_context_path).unlink(missing_ok=True)
+
+
+async def _forge_antigravity_session(src_session: Session) -> dict:
+    """Create a fresh Antigravity ACP session and bind diary + recent 15k context."""
+    route = forge_route(src_session.runtime, src_session.model)
+    if route["verifier"] != "antigravity-acp":
+        return {"ok": False, "error": "Forge 路由错误：Antigravity 未使用 ACP 验证"}
+    inherited_diary = "\n\n".join(
+        item.get("content", "")
+        for item in load_context_store().get("items", [])
+        if item.get("content", "").strip()
+    )
+    recent, tokens, message_count = _recent_history_for_devin_forge(src_session.id)
+
+    sid = uuid.uuid4().hex[:8]
+    session = Session(sid)
+    session.model = route["model"]
+    session.effort = src_session.effort
+    session.runtime = route["runtime"]
+    session.transcript_runtime = route["runtime"]
+    session.inherited_from = src_session.id
+    session.first_msg_seen = True
+    session.name = f"Erik · {datetime.now(SGT).strftime('%m/%d %H:%M')} ✂"
+    try:
+        await _create_antigravity_session(session)
+        session.forge_context_path = _write_antigravity_forge_bundle(
+            session, inherited_diary, recent
+        )
+        session.forge_context_injected = False
+        verification = await _verify_antigravity_forge(session)
+        if not verification.get("ok"):
+            _discard_unpublished_antigravity_session(session)
+            return verification
+
+        memory_merge = await merge_pending_core_at_boundary()
+        if memory_merge.get("error"):
+            _discard_unpublished_antigravity_session(session)
+            return {
+                "ok": False,
+                "error": "核心记忆边界合并失败，已保留原 Session："
+                         + memory_merge["error"],
+            }
+    except Exception:
+        _discard_unpublished_antigravity_session(session)
+        raise
+
+    sessions[sid] = session
+    save_session_meta(session)
+
+    # Antigravity ACP does not generate or capture diary segments into
+    # context_store, so Forge leaves context_store untouched here.
+    return {
+        "ok": True,
+        "session": session,
+        "tokens": tokens,
+        "events": message_count,
+        "retained_tokens": FORGE_RETAIN_TOKENS,
+        "memory_merged": memory_merge.get("merged", 0),
+        "diary": {"ok": True, "skipped": True},
+        "diary_path": "",
+        "verified": True,
+        "verification": verification,
+    }
 
 
 def _devin_mcp_servers() -> list[dict]:
@@ -7916,6 +8336,8 @@ async def _handle_keepalive_control(
 async def shutdown_devin_acp():
     if _devin_client is not None:
         await _devin_client.close()
+    if _antigravity_client is not None:
+        await _antigravity_client.close()
 
 @app.on_event("startup")
 async def startup_load_sessions():
@@ -8395,7 +8817,7 @@ async def websocket_endpoint(ws: WebSocket):
                     pending_model = current_session.model
                     pending_effort = current_session.effort
                     history = load_history(sid)
-                    await ws.send_json({
+                    hist_payload = {
                         "event": "session:history",
                         "sessionId": sid,
                         "messages": history.get("messages", []),
@@ -8405,7 +8827,16 @@ async def websocket_endpoint(ws: WebSocket):
                         "turn_count": current_session.turn_count,
                         "session_max_turns": _session_turn_limit(current_session.model),
                         "boundary_due": current_session.boundary_due,
-                    })
+                    }
+                    if current_session.runtime == ANTIGRAVITY_RUNTIME:
+                        hist_payload["context_window"] = ANTIGRAVITY_CONTEXT_DISPLAY_WINDOW
+                        hist_payload["context_size"] = {
+                            "input_tokens": current_session.antigravity_context_used,
+                            "output_tokens": 0,
+                            "cache_read_input_tokens": 0,
+                            "cache_creation_input_tokens": 0,
+                        }
+                    await ws.send_json(hist_payload)
                     # Clear pending queue — these messages are now in session:history
                     if peb_state.get("pending_messages"):
                         peb_state["pending_messages"] = []
@@ -8438,6 +8869,7 @@ async def websocket_endpoint(ws: WebSocket):
                     if path.exists():
                         path.unlink()
                     dead_devin_id = dead_session.devin_session_id
+                    dead_agy_id = dead_session.antigravity_session_id
                     dead_forge_path = dead_session.forge_context_path
                     dead_cc_id = dead_session.cc_session_id
                     if (dead_devin_id
@@ -8449,9 +8881,20 @@ async def websocket_endpoint(ws: WebSocket):
                             log.warning(
                                 "Session delete: Devin cancel failed: %s", exc
                             )
+                    if (dead_agy_id
+                            and dead_agy_id == _antigravity_background_session_id
+                            and _antigravity_client is not None):
+                        try:
+                            await _antigravity_client.cancel(dead_agy_id)
+                        except Exception as exc:
+                            log.warning(
+                                "Session delete: Antigravity cancel failed: %s", exc
+                            )
                     del sessions[sid]
                     if dead_devin_id and _devin_client is not None:
                         _devin_client.forget(dead_devin_id)
+                    if dead_agy_id and _antigravity_client is not None:
+                        _antigravity_client.forget(dead_agy_id)
                     if dead_forge_path:
                         try:
                             Path(dead_forge_path).unlink(missing_ok=True)
@@ -8625,6 +9068,76 @@ async def websocket_endpoint(ws: WebSocket):
                             "event": "session:forge_result",
                             "ok": False,
                             "error": f"Devin Forge 失败：{exc}",
+                        })
+                    finally:
+                        _user_msg_active = False
+                    continue
+                if src_route and src_route["verifier"] == "antigravity-acp":
+                    if not src_session.antigravity_session_id:
+                        await ws.send_json({
+                            "event": "session:forge_result",
+                            "ok": False,
+                            "error": "当前 Antigravity 窗口尚未建立远端 session；先完成一轮对话",
+                        })
+                        continue
+                    _user_msg_active = True
+                    try:
+                        await _cancel_antigravity_background_for_user()
+                        await ws.send_json({
+                            "event": "session:forge_progress",
+                            "stage": "creating",
+                            "message": "正在创建 Antigravity Session 并绑定日记＋最近15k…",
+                        })
+                        result = await _forge_antigravity_session(src_session)
+                        if not result.get("ok"):
+                            await ws.send_json({
+                                "event": "session:forge_result",
+                                "ok": False,
+                                "error": result.get("error", "Antigravity Forge 失败"),
+                            })
+                            continue
+                        current_session = result.pop("session")
+                        _bind_frontend_ws(ws, current_session.id)
+                        _set_dashboard_session(current_session)
+                        _adopt_background_session_after_forge(
+                            current_session, request_at=time_mod.time()
+                        )
+                        pending_model = current_session.model
+                        pending_effort = current_session.effort
+                        await ws.send_json({
+                            "event": "session:forge_result",
+                            "ok": True,
+                            **result,
+                            "sessionId": current_session.id,
+                            "model": current_session.model,
+                        })
+                        sorted_sessions = sorted(
+                            sessions.values(),
+                            key=lambda s: s.last_active,
+                            reverse=True,
+                        )
+                        await ws.send_json({
+                            "event": "session:list",
+                            "sessions": [s.to_dict() for s in sorted_sessions],
+                        })
+                        log.info(
+                            "Antigravity Forge complete: %s -> %s (agy=%s, tokens=%s)",
+                            src_session.id, current_session.id,
+                            current_session.antigravity_session_id,
+                            result.get("tokens", 0),
+                        )
+                    except (AntigravityModelUnavailable, AntigravityAcpError) as exc:
+                        await ws.send_json({
+                            "event": "session:forge_result",
+                            "ok": False,
+                            "error": str(exc),
+                        })
+                    except Exception as exc:
+                        log.exception("Antigravity Forge failed: %s", exc)
+                        await ws.send_json({
+                            "event": "session:forge_result",
+                            "ok": False,
+                            "error": f"Antigravity Forge 失败：{exc}",
                         })
                     finally:
                         _user_msg_active = False
@@ -8907,13 +9420,18 @@ async def websocket_endpoint(ws: WebSocket):
                 # visible user message remains untouched in chat_history.
                 diary_prompt = ""
                 diary_due = None
-                if current_session.model != THUNDER_MODEL_ROUTE:
+                if (current_session.model != THUNDER_MODEL_ROUTE
+                        and current_session.runtime != ANTIGRAVITY_RUNTIME):
                     diary_due = _find_due_diary_range(
                         current_session.id, current_house,
-                        retry_missing=current_session.runtime not in (DEVIN_RUNTIME, OPENROUTER_RUNTIME))
+                        retry_missing=current_session.runtime not in (
+                            DEVIN_RUNTIME, OPENROUTER_RUNTIME
+                        ))
                 if diary_due and not call_mode:
                     diary_prompt = _build_diary_checkpoint_prompt(
-                        *diary_due, devin=current_session.runtime == DEVIN_RUNTIME)
+                        *diary_due,
+                        devin=current_session.runtime == DEVIN_RUNTIME,
+                    )
                     log.info(f"Diary checkpoint injected: {current_session.id} "
                              f"#{diary_due[0]}-#{diary_due[1]} on #{current_house}")
 
@@ -9183,6 +9701,17 @@ async def websocket_endpoint(ws: WebSocket):
                                 )
                             except Exception as exc:
                                 log.warning("Devin effort switch failed: %s", exc)
+                        if (current_session.runtime == ANTIGRAVITY_RUNTIME
+                                and current_session.antigravity_session_id):
+                            try:
+                                await _get_antigravity_client().set_effort(
+                                    current_session.antigravity_session_id,
+                                    effort,
+                                    {"configOptions":
+                                     current_session.antigravity_config_options},
+                                )
+                            except Exception as exc:
+                                log.warning("Antigravity effort switch failed: %s", exc)
                         owns_tmux = bool(
                             current_session.cc_session_id
                             and current_session.cc_session_id == _tmux_cc_id
@@ -9780,8 +10309,298 @@ async def run_agent_chat(message: str, session: Session, ws: WebSocket,
                 cleanup_snap(paths)
     if session.runtime == DEVIN_RUNTIME:
         return await run_devin(message, session, ws)
+    if session.runtime == ANTIGRAVITY_RUNTIME:
+        return await run_antigravity(message, session, ws, attachments=attachments)
     async with _thunder_turn_lock:
         return await run_claude(message, session, ws, diary_range=diary_range)
+
+
+async def run_antigravity(
+    message: str, session: Session, ws: WebSocket,
+    *, attachments: list | None = None,
+):
+    """Send one turn through Antigravity ACP and map its events to the existing UI."""
+    global _user_msg_active
+    _user_msg_active = True
+    await _cancel_antigravity_background_for_user()
+    session.reset_accumulator()
+    client = _get_antigravity_client()
+    target_model = _antigravity_model_id(session.model)
+    latest_usage: dict = {}
+
+    async def on_update(update: dict):
+        nonlocal latest_usage
+        kind = str(
+            update.get("sessionUpdate")
+            or update.get("session_update")
+            or update.get("type")
+            or ""
+        )
+        if kind == "agent_message_chunk":
+            text = _devin_chunk_text(update)
+            if text:
+                session._current_text += text
+                await ws.send_json({"event": "stream:text", "text": text})
+        elif kind == "agent_thought_chunk":
+            text = _devin_chunk_text(update)
+            if text:
+                session._current_thinking += text
+                await ws.send_json({"event": "stream:thinking", "text": text})
+        elif kind == "tool_call":
+            block = _devin_tool_block(update)
+            session._current_tools.append(block)
+            await ws.send_json({"event": "stream:block", "block": block})
+        elif kind == "usage_update":
+            latest_usage = extract_antigravity_usage(update)
+            if latest_usage["context_used"]:
+                session.antigravity_context_used = latest_usage["context_used"]
+            if latest_usage["context_size"]:
+                session.antigravity_context_window = latest_usage["context_size"]
+        elif kind == "compaction_update":
+            status = str(update.get("status") or update.get("state") or "")
+            if status in ("completed", "complete", "end"):
+                session.compaction_count += 1
+                await ws.send_json({
+                    "event": "system:compacted",
+                    "compaction_count": session.compaction_count,
+                })
+
+    try:
+        if not session.antigravity_session_id:
+            await ws.send_json({
+                "event": "system:status",
+                "message": "Creating Antigravity session...",
+            })
+            await _create_antigravity_session(session, on_update)
+
+        prompt_text = message
+        used_forge_bundle = False
+        if session.forge_context_path and not session.forge_context_injected:
+            try:
+                inherited = Path(session.forge_context_path).read_text(encoding="utf-8")
+            except OSError as exc:
+                raise AntigravityAcpError(f"Forge 恢复材料无法读取：{exc}") from exc
+            prompt_text = inherited + "\n\n═══ 本轮 Jeoi 的新消息 ═══\n" + message
+            used_forge_bundle = True
+
+        try:
+            result = await client.prompt(
+                session.antigravity_session_id,
+                prompt_text,
+                on_update,
+                attachments=attachments,
+            )
+        except AntigravityAcpError as exc:
+            err_low = str(exc).casefold()
+            if "session" not in err_low and "not found" not in err_low:
+                raise
+            client.forget(session.antigravity_session_id)
+            loaded = await client.load_session(
+                session.antigravity_session_id,
+                mcp_servers=[],
+                model=target_model,
+            )
+            session.antigravity_config_options = _devin_config_options(loaded)
+            session.antigravity_model_actual = (
+                _devin_actual_model(loaded) or target_model
+            )
+            await client.ensure_turbo_mode(session.antigravity_session_id, loaded)
+            await client.set_effort(
+                session.antigravity_session_id, session.effort, loaded
+            )
+            result = await client.prompt(
+                session.antigravity_session_id,
+                prompt_text,
+                on_update,
+                attachments=attachments,
+            )
+
+        if result.stop_reason and result.stop_reason != "end_turn":
+            log.warning(
+                "Antigravity prompt stopped: session=%s reason=%s",
+                session.antigravity_session_id, result.stop_reason,
+            )
+        if used_forge_bundle and result.stop_reason == "end_turn":
+            session.forge_context_injected = True
+
+        raw_usage = result.usage
+        cached_read = antigravity_cache_read_tokens(raw_usage)
+        if cached_read is None:
+            cached_read = latest_usage.get("cached_input_tokens") or 0
+        turn_usage = {
+            "input_tokens": int(
+                raw_usage.get("inputTokens")
+                or raw_usage.get("input_tokens")
+                or latest_usage.get("input_tokens")
+                or 0
+            ),
+            "output_tokens": int(
+                raw_usage.get("outputTokens")
+                or raw_usage.get("output_tokens")
+                or latest_usage.get("output_tokens")
+                or 0
+            ),
+            "cache_read_input_tokens": int(cached_read or 0),
+            "cache_creation_input_tokens": int(
+                raw_usage.get("cachedWriteTokens")
+                or latest_usage.get("cache_creation_input_tokens")
+                or 0
+            ),
+        }
+        if not session.antigravity_context_used:
+            total_tok = int(raw_usage.get("totalTokens") or 0)
+            if total_tok:
+                session.antigravity_context_used = total_tok
+        if any(turn_usage.values()):
+            _accumulate_session_usage(session, turn_usage, 0.0)
+
+        voice_messages = []
+        if session._current_text:
+            voice_pattern = re.compile(
+                r'<!--voice:(.+?)\|(.+?)\|(.+?)-->', re.DOTALL
+            )
+            for match in voice_pattern.finditer(session._current_text):
+                voice_messages.append({
+                    "audio_url": match.group(1),
+                    "duration": float(match.group(2)),
+                    "text": match.group(3).replace("\n", " "),
+                })
+            session._current_text = voice_pattern.sub(
+                "", session._current_text
+            ).rstrip()
+
+        erik_reactions = []
+        if session._current_text:
+            reaction_pattern = re.compile(r'<!--react:(.+?):([#^])(\d+)-->')
+            for match in reaction_pattern.finditer(session._current_text):
+                erik_reactions.append(
+                    (match.group(2), int(match.group(3)), match.group(1))
+                )
+            session._current_text = reaction_pattern.sub(
+                "", session._current_text
+            ).rstrip()
+
+        if session._current_text:
+            _alarm_set_re = re.compile(r'<!--alarm:(.+?)\|(.+?)-->')
+            _alarm_off_re = re.compile(r'<!--alarm-off-->')
+            for match in _alarm_set_re.finditer(session._current_text):
+                _new_alarm = add_alarm(match.group(1), match.group(2))
+                if _new_alarm:
+                    try:
+                        await ws.send_json({"event": "alarm:set", "alarm": _new_alarm})
+                    except Exception:
+                        pass
+            if _alarm_off_re.search(session._current_text):
+                _cancelled = remove_latest_alarm()
+                if _cancelled:
+                    try:
+                        await ws.send_json({"event": "alarm:cancelled", "alarm": _cancelled})
+                    except Exception:
+                        pass
+            session._current_text = _HIDDEN_MARKER_RE.sub(
+                "", session._current_text
+            ).rstrip()
+
+        completed = bool(
+            session._current_text
+            or session._current_thinking
+            or voice_messages
+        )
+        reply_source = "voice_call" if session._in_call else None
+        if session._current_text or session._current_thinking:
+            usage_meta = _message_usage_meta(session, turn_usage, 0.0)
+            append_message(
+                session.id,
+                "assistant",
+                session._current_text,
+                thinking=session._current_thinking,
+                tools=session._current_tools or None,
+                source=reply_source,
+                **({"usage_meta": usage_meta} if usage_meta else {}),
+            )
+            for kind, number, emoji in erik_reactions:
+                index = (
+                    number - 1 if kind == "#"
+                    else resolve_nth_user_from_tail(session.id, number)
+                )
+                if index is not None and set_reaction(
+                    session.id, index, "erik", emoji
+                ):
+                    await ws.send_json({
+                        "event": "reaction:erik",
+                        "msgIndex": index,
+                        "emoji": emoji,
+                    })
+
+        for voice in voice_messages:
+            append_message(
+                session.id, "assistant", "",
+                voice=voice, source=reply_source,
+            )
+            await ws.send_json({"event": "voice", **voice})
+
+        if completed:
+            session.turn_count += 1
+            session.boundary_due = session.turn_count >= SESSION_MAX_TURNS
+            if session._current_text:
+                session.preview = (
+                    session._current_text.replace("\n", " ")[:30]
+                    + ("..." if len(session._current_text) > 30 else "")
+                )
+            session.last_active = datetime.now(SGT)
+        save_session_meta(session)
+
+        sorted_sessions = sorted(
+            sessions.values(), key=lambda item: item.last_active, reverse=True
+        )
+        await ws.send_json({
+            "event": "session:list",
+            "sessions": [item.to_dict() for item in sorted_sessions],
+        })
+        if completed:
+            await _broadcast_session_history(session, exclude=ws)
+        context_usage = {
+            "input_tokens": session.antigravity_context_used,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
+        payload = _usage_ws_payload(
+            session, turn_usage, 0.0, context_usage=context_usage
+        )
+        payload["event"] = "message:complete"
+        await ws.send_json(payload)
+
+        if session._current_text:
+            preview = session._current_text.replace("\n", " ")[:100]
+            await send_web_push("Erik", preview, url="/chat.html")
+            if (wechat_gw and wechat_gw.enabled
+                    and _last_msg_source == "wechat"):
+                asyncio.create_task(wechat_gw.push_reply(session._current_text))
+
+        _user_msg_active = False
+        return completed
+    except Exception as exc:
+        _user_msg_active = False
+        log.exception("run_antigravity error: %s", exc)
+        if session._current_text or session._current_thinking:
+            cleaned = _HIDDEN_MARKER_RE.sub(
+                "", session._current_text
+            ).rstrip()
+            append_message(
+                session.id, "assistant", cleaned,
+                thinking=session._current_thinking,
+                tools=session._current_tools or None,
+            )
+            await _broadcast_session_history(session, exclude=ws)
+        try:
+            await ws.send_json({
+                "event": "system:error",
+                "message": str(exc),
+            })
+        except Exception:
+            pass
+        return False
 
 
 async def run_devin(message: str, session: Session, ws: WebSocket):
@@ -9962,6 +10781,27 @@ async def run_devin(message: str, session: Session, ws: WebSocket):
                     (match.group(2), int(match.group(3)), match.group(1))
                 )
             session._current_text = reaction_pattern.sub(
+                "", session._current_text
+            ).rstrip()
+
+        if session._current_text:
+            _alarm_set_re = re.compile(r'<!--alarm:(.+?)\|(.+?)-->')
+            _alarm_off_re = re.compile(r'<!--alarm-off-->')
+            for match in _alarm_set_re.finditer(session._current_text):
+                _new_alarm = add_alarm(match.group(1), match.group(2))
+                if _new_alarm:
+                    try:
+                        await ws.send_json({"event": "alarm:set", "alarm": _new_alarm})
+                    except Exception:
+                        pass
+            if _alarm_off_re.search(session._current_text):
+                _cancelled = remove_latest_alarm()
+                if _cancelled:
+                    try:
+                        await ws.send_json({"event": "alarm:cancelled", "alarm": _cancelled})
+                    except Exception:
+                        pass
+            session._current_text = _HIDDEN_MARKER_RE.sub(
                 "", session._current_text
             ).rstrip()
 

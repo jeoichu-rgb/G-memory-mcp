@@ -23,6 +23,7 @@ class RuntimePolicyTests(unittest.TestCase):
             ("subscription", "claude-opus-4-6", "claude-tmux"),
             ("openrouter", "openrouter:anthropic/claude-opus-4.6", "claude-tmux"),
             ("devin", "devin:claude-opus-4-6-thinking", "devin-acp"),
+            ("antigravity", "antigravity:gemini-4-neon", "antigravity-acp"),
         )
         for runtime, model, verifier in cases:
             with self.subTest(runtime=runtime):

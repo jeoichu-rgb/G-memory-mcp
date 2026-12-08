@@ -1377,6 +1377,7 @@ textarea.imp-field { resize:vertical; min-height:68px; }
           <option value="openrouter:openai/gpt-4o-2024-11-20">4o（1120）OR</option>
           <option value="openrouter:OmniDimen-e">OmniDimen-e 27B · Q8 · 128K</option>
           <option value="devin:claude-opus-4-6-thinking">D · Opus 4.6</option>
+          <option value="antigravity:gemini-4-neon">Neon·Antigravity</option>
         </select>
         <select id="effortSelect" onchange="switchEffort()">
           <option value="low">Low</option>
@@ -1749,9 +1750,11 @@ function applyThunderStatus(data) {
     : '开机恢复模型；关机保存缓存并释放实例';
 }
 const DEVIN_MODEL_PREFIX = 'devin:';
+const ANTIGRAVITY_MODEL_PREFIX = 'antigravity:';
 const SUBSCRIPTION_CONTEXT_TOKENS = 200000;
 const OPENROUTER_CONTEXT_TOKENS = 200000;
 const DEVIN_CONTEXT_TOKENS = 200000;
+const ANTIGRAVITY_CONTEXT_TOKENS = 200000;
 
 function isOpenRouterModel(model) {
   return String(model || '').startsWith(OPENROUTER_MODEL_PREFIX);
@@ -1761,15 +1764,20 @@ function isDevinModel(model) {
   return String(model || '').startsWith(DEVIN_MODEL_PREFIX);
 }
 
+function isAntigravityModel(model) {
+  return String(model || '').startsWith(ANTIGRAVITY_MODEL_PREFIX);
+}
+
 function setActiveModel(model, showKeepaliveControls = isDevinModel(model) || isOpenRouterModel(model), keepaliveStatus = null) {
   if (!model) return;
   const select = document.getElementById('modelSelect');
   const devin = isDevinModel(model);
+  const agy = String(model || '').startsWith('antigravity:');
   select.value = model;
   refreshKeepaliveControl(showKeepaliveControls, keepaliveStatus);
   contextTotal = model === THUNDER_MODEL ? 131072 : isOpenRouterModel(model)
     ? (model === 'openrouter:openai/gpt-4o-2024-11-20' ? 128000 : OPENROUTER_CONTEXT_TOKENS)
-    : (devin ? DEVIN_CONTEXT_TOKENS : SUBSCRIPTION_CONTEXT_TOKENS);
+    : (devin ? DEVIN_CONTEXT_TOKENS : (agy ? 200000 : SUBSCRIPTION_CONTEXT_TOKENS));
   renderContextBar();
 }
 
@@ -2906,7 +2914,7 @@ function renderContextBar() {
   document.getElementById('contextText').textContent = label;
 
   const fill = document.getElementById('contextFill');
-  fill.style.width = pct + '%';
+  fill.style.width = Math.min(pct, 100) + '%';
   if (pct < 40) fill.style.background = 'var(--context-green)';
   else if (pct < 70) fill.style.background = 'var(--context-yellow)';
   else fill.style.background = 'var(--context-red)';
