@@ -98,6 +98,7 @@ from antigravity_acp import (
     extract_usage as extract_antigravity_usage,
 )
 from devin_usage import DevinUsageProbe, DevinUsageProbeError
+from antigravity_usage import AntigravityUsageProbe, AntigravityUsageProbeError
 from devin_mcp_config import (
     DEFAULT_DEVIN_MCP_ALLOWLIST,
     DevinMcpConfigError,
@@ -523,6 +524,11 @@ _DEVIN_USAGE_PROBE = DevinUsageProbe(
     cwd=DEVIN_HOME,
     run_as_user=DEVIN_USER,
     home=DEVIN_HOME,
+)
+_ANTIGRAVITY_USAGE_PROBE = AntigravityUsageProbe(
+    binary=ANTIGRAVITY_BINARY,
+    cwd=CC_CWD,
+    home=ANTIGRAVITY_HOME,
 )
 SUBSCRIPTION_CONFIG_DIR = Path(f"/home/{CC_USER}/.claude")
 OPENROUTER_CONFIG_DIR = Path(
@@ -9654,6 +9660,7 @@ async def websocket_endpoint(ws: WebSocket):
                         current_session.model_set_at = time_mod.time()
                         current_session._drift_count = 0
                         save_session_meta(current_session)
+                        _set_dashboard_session(current_session)
                     _save_last_model(model)
                     # A channel change is applied on the next message by a
                     # profile restart + absolute transcript resume.  Only a
@@ -12015,6 +12022,7 @@ async def active_usage_provider():
         # replace the official subscription card.
         "provider": (
             "omni" if session and session.model == THUNDER_MODEL_ROUTE else
+            "antigravity" if runtime == ANTIGRAVITY_RUNTIME else
             "devin" if runtime == DEVIN_RUNTIME else "official"
         ),
     }
@@ -12209,6 +12217,64 @@ async def devin_account_usage(force: int = 0):
     )
     _DEVIN_ACCOUNT_USAGE_CACHE["ts"] = now
     _DEVIN_ACCOUNT_USAGE_CACHE["data"] = data
+    return data
+
+
+_ANTIGRAVITY_ACCOUNT_USAGE_CACHE = {"ts": 0.0, "data": None}
+
+
+@app.get("/api/usage/antigravity")
+async def antigravity_account_usage(force: int = 0):
+    """Read Antigravity account quota from `agy usage --json`."""
+    now = time_mod.time()
+    cached = _ANTIGRAVITY_ACCOUNT_USAGE_CACHE["data"]
+    if (
+        not force
+        and cached
+        and now - _ANTIGRAVITY_ACCOUNT_USAGE_CACHE["ts"] < _USAGE_CACHE_SECS
+    ):
+        return cached
+    sid = (
+        peb_state.get("dashboard_session_id")
+        or peb_state.get("pebbling_session_id")
+    )
+    session = sessions.get(sid) if sid else None
+    actual_model = (
+        session.antigravity_model_actual
+        if session and session.runtime == ANTIGRAVITY_RUNTIME
+        else ""
+    ) or ANTIGRAVITY_MODEL_ID
+    try:
+        data = await asyncio.to_thread(
+            _ANTIGRAVITY_USAGE_PROBE.query, model=actual_model
+        )
+    except (AntigravityUsageProbeError, OSError) as exc:
+        log.warning("Antigravity account usage probe failed: %s", exc)
+        return {
+            "ok": False,
+            "configured": True,
+            "source": "agy-usage-json",
+            "error": str(exc),
+            "windows": [],
+        }
+
+    model_label = (
+        "Gemini 4 Neon"
+        if actual_model == "gemini-4-neon"
+        else actual_model
+    )
+    data.update(
+        {
+            "configured": True,
+            "model_requested": ANTIGRAVITY_MODEL_ID,
+            "model_actual": actual_model,
+            "model_label": model_label,
+            "context_window": ANTIGRAVITY_CONTEXT_DISPLAY_WINDOW,
+            "session_id": sid,
+        }
+    )
+    _ANTIGRAVITY_ACCOUNT_USAGE_CACHE["ts"] = now
+    _ANTIGRAVITY_ACCOUNT_USAGE_CACHE["data"] = data
     return data
 
 

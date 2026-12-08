@@ -1549,6 +1549,20 @@ async def gateway_devin_usage(force: int = 0):
         return {"ok": False, "error": f"Devin usage proxy failed: {e}"}
 
 
+@app.get("/gateway/usage/antigravity")
+async def gateway_antigravity_usage(force: int = 0):
+    """Proxy Antigravity account quota through the same-origin Dashboard API."""
+    try:
+        async with _httpx.AsyncClient(timeout=25) as client:
+            r = await client.get(
+                f"{_GATEWAY_BASE}/api/usage/antigravity",
+                params={"force": force},
+            )
+            return r.json()
+    except Exception as e:
+        return {"ok": False, "error": f"Antigravity usage proxy failed: {e}"}
+
+
 @app.get("/gateway/usage/openrouter")
 async def gateway_openrouter_usage(force: int = 0):
     """代理宿主机网关的 OpenRouter API Key 用量。

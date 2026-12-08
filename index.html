@@ -354,6 +354,8 @@ textarea.inp{resize:vertical;line-height:1.7;}
             /
             <button id="u-tab-devin" onclick="event.stopPropagation();selectUsageProvider('devin')" style="border:0;background:none;color:inherit;font:inherit;padding:0;cursor:pointer;opacity:.45;">Devin</button>
             /
+            <button id="u-tab-antigravity" onclick="event.stopPropagation();selectUsageProvider('antigravity')" style="border:0;background:none;color:inherit;font:inherit;padding:0;cursor:pointer;opacity:.45;">反重力</button>
+            /
             <button id="u-tab-omni" onclick="event.stopPropagation();selectUsageProvider('omni')" style="border:0;background:none;color:inherit;font:inherit;padding:0;cursor:pointer;opacity:.45;">Omni</button>
           </div>
           <div id="u-rows"><div class="dc-desc" style="margin-top:8px;">—</div></div>
@@ -840,15 +842,15 @@ async function loadDash() {
 // Plan usage limits（订阅用量卡片，数据链路：网关 OAuth → main.py 代理）
 // 只展示 5h + 周全模型两条；点卡片带 force=1 跳过网关 60s 缓存强刷
 const USAGE_SHOW = { five_hour: '5 小时', daily: '每日', seven_day: '每周', weekly: '每周' };
-const USAGE_MODE_VERSION = 'devin-default-v1';
-let usageMode = localStorage.getItem('usage-provider-mode') || 'devin';
+const USAGE_MODE_VERSION = 'auto-default-v2';
+let usageMode = localStorage.getItem('usage-provider-mode') || 'auto';
 if (localStorage.getItem('usage-provider-version') !== USAGE_MODE_VERSION) {
-  usageMode = 'devin';
+  usageMode = 'auto';
   localStorage.setItem('usage-provider-mode', usageMode);
   localStorage.setItem('usage-provider-version', USAGE_MODE_VERSION);
 }
-const USAGE_PROVIDERS = ['official', 'devin', 'omni'];
-let usageProvider = USAGE_PROVIDERS.includes(usageMode) ? usageMode : 'devin';
+const USAGE_PROVIDERS = ['official', 'devin', 'antigravity', 'omni'];
+let usageProvider = USAGE_PROVIDERS.includes(usageMode) ? usageMode : 'antigravity';
 function renderUsageTabs() {
   const auto = document.getElementById('u-tab-auto');
   auto.style.opacity = usageMode === 'auto' ? '1' : '.45';
@@ -879,6 +881,7 @@ async function loadSelectedUsage(force, alreadyDetected) {
   else if (usageMode !== 'auto') usageProvider = usageMode;
   renderUsageTabs();
   if (usageProvider === 'omni') return loadOmniUsage(force);
+  if (usageProvider === 'antigravity') return loadAntigravityUsage(force);
   return usageProvider === 'devin' ? loadDevinUsage(force) : loadUsage(force);
 }
 async function loadOmniUsage(force) {
@@ -993,6 +996,47 @@ async function loadDevinUsage(force) {
   }
 }
 
+async function loadAntigravityUsage(force) {
+  const box = document.getElementById('u-rows');
+  const sub = document.getElementById('u-sub');
+  if (force) sub.textContent = '刷新中…';
+  try {
+    const params = new URLSearchParams();
+    if (force) params.set('force', '1');
+    params.set('token', secret());
+    const d = await (await fetch(
+      `${API_BASE}/gateway/usage/antigravity?${params.toString()}`,
+      { headers: hdr(), cache: 'no-store' }
+    )).json();
+    if (usageProvider !== 'antigravity') return;
+    if (!d.ok || !(d.windows || []).length) {
+      box.innerHTML = '<div class="dc-desc" style="margin-top:8px;">获取失败</div>';
+      sub.textContent = d.error || d.detail || '点击重试';
+      return;
+    }
+    const ws = ['five_hour', 'weekly', 'seven_day']
+      .map(k => d.windows.find(w => w.key === k)).filter(Boolean)
+      .filter((w, i, arr) => arr.findIndex(x => USAGE_SHOW[x.key] === USAGE_SHOW[w.key]) === i);
+    box.innerHTML = ws.map(w => {
+      const pct = Math.max(0, Math.min(100, Math.round(w.utilization || 0)));
+      const color = pct >= 85 ? 'var(--red)' : pct >= 60 ? 'var(--warm)' : 'var(--green)';
+      const resetText = w.resets_at ? fmtReset(w.key, w.resets_at, true) : '未开始';
+      return '<div class="u-win">'
+        + '<div class="u-win-top"><span class="u-win-lbl">' + (USAGE_SHOW[w.key] || w.key)
+        + '</span><span class="u-win-meta">' + resetText + ' · ' + pct + '%</span></div>'
+        + '<div class="gbar"><div class="gfill" style="width:' + pct + '%;background:' + color + ';"></div></div>'
+        + '</div>';
+    }).join('');
+    const providerLabel = [d.plan || 'Antigravity', d.model_label || d.model_actual]
+      .filter(Boolean).join(' · ');
+    sub.textContent = providerLabel + ' · 点击刷新';
+  } catch {
+    if (usageProvider !== 'antigravity') return;
+    box.innerHTML = '<div class="dc-desc" style="margin-top:8px;">离线</div>';
+    sub.textContent = '点击重试';
+  }
+}
+
 // OpenRouter API Key 用量（与订阅 OAuth 用量卡完全独立）
 function fmtUsd(n) {
   if (n == null) return '—';
@@ -1036,9 +1080,15 @@ async function loadOpenRouterUsage(force) {
 }
 
 // Returning from chat refreshes the selected window, including iOS bfcache.
-window.addEventListener('pageshow', () => loadOpenRouterUsage());
+window.addEventListener('pageshow', () => {
+  loadSelectedUsage();
+  loadOpenRouterUsage();
+});
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) loadOpenRouterUsage();
+  if (!document.hidden) {
+    loadSelectedUsage();
+    loadOpenRouterUsage();
+  }
 });
 
 // ══════════════════════════════════════════════
