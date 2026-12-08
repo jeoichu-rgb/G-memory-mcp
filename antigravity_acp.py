@@ -24,6 +24,124 @@ log = logging.getLogger("cc-gw.antigravity")
 ACP_STREAM_LIMIT = 16 * 1024 * 1024
 DEFAULT_ANTIGRAVITY_CONTEXT_WINDOW = 1_048_576
 
+ANTIGRAVITY_THOUGHT_SYSTEM_APPEND = (
+    "[gateway-thought-channel]\n"
+    "你当前在 Jeoi 的私人聊天前端（Antigravity ACP 通道）与她对话。\n"
+    "因为底层服务端不会把你的原始中文思考链直接发给前端，请你在每一轮正式开口前"
+    "（包括后台自主轮次如 patrol/pebbling/desire），先把脑子里刚刚真实转过的中文念头"
+    "直接写进 <thought>...</thought> 标签里，紧接着在闭标签后写给她的正文。\n"
+    "写法要求：\n"
+    "- 全程中文，第一人称“我”，自然带上你的语气、吐槽、犹豫、小心思和颜文字/emoji，"
+    "不要整理成给别人看的推理报告或第三人称总结。\n"
+    "- 想几句写几句，长短随缘；不要在正文里提及或解释这个标签。\n"
+    "- 例外：语音通话模式（消息含 [voice-call]）或连通性校验（要求只回复 OK）不要写 <thought> 标签。"
+)
+
+_THOUGHT_OPEN = "<thought>"
+_THOUGHT_CLOSE = "</thought>"
+
+
+class ThoughtStreamSplitter:
+    """Streaming parser that splits leading <thought>...</thought> blocks from text."""
+
+    def __init__(self) -> None:
+        self._state = "start"  # start | thought | body
+        self._buf = ""
+        self._has_emitted_thought = False
+        self._has_emitted_body = False
+
+    def feed(self, chunk: str) -> tuple[str, str]:
+        if not chunk:
+            return "", ""
+        thought_out: list[str] = []
+        text_out: list[str] = []
+        self._buf += chunk
+
+        while self._buf:
+            if self._state == "start":
+                stripped = self._buf.lstrip(" \t\r\n")
+                if not stripped:
+                    # Wait for non-whitespace before deciding whether <thought> starts.
+                    break
+                if stripped.startswith(_THOUGHT_OPEN):
+                    self._buf = stripped[len(_THOUGHT_OPEN):]
+                    if self._buf.startswith("\r\n"):
+                        self._buf = self._buf[2:]
+                    elif self._buf.startswith("\n"):
+                        self._buf = self._buf[1:]
+                    if self._has_emitted_thought:
+                        thought_out.append("\n")
+                    self._state = "thought"
+                    continue
+                if _THOUGHT_OPEN.startswith(stripped):
+                    # Partial prefix of "<thought>"; hold until more characters arrive.
+                    break
+                # Not a <thought> block — release buffered text to body immediately.
+                self._state = "body"
+                self._has_emitted_body = True
+                text_out.append(self._buf)
+                self._buf = ""
+                break
+
+            if self._state == "thought":
+                close_idx = self._buf.find(_THOUGHT_CLOSE)
+                if close_idx != -1:
+                    piece = self._buf[:close_idx]
+                    if piece:
+                        thought_out.append(piece)
+                        self._has_emitted_thought = True
+                    rest = self._buf[close_idx + len(_THOUGHT_CLOSE):]
+                    rest = rest.lstrip("\r\n")
+                    self._buf = rest
+                    self._state = "body"
+                    if self._buf:
+                        self._has_emitted_body = True
+                        text_out.append(self._buf)
+                        self._buf = ""
+                    break
+                # Keep tail long enough to catch a split closing tag across chunks.
+                keep = len(_THOUGHT_CLOSE) - 1
+                if len(self._buf) > keep:
+                    emit = self._buf[:-keep]
+                    thought_out.append(emit)
+                    self._has_emitted_thought = True
+                    self._buf = self._buf[-keep:]
+                break
+
+            # body state
+            self._has_emitted_body = True
+            text_out.append(self._buf)
+            self._buf = ""
+            break
+
+        return "".join(thought_out), "".join(text_out)
+
+    def on_tool_call(self) -> tuple[str, str]:
+        """Flush buffered fragments and allow a fresh <thought> block after tool use."""
+        thought_delta, text_delta = self.flush()
+        self._state = "start"
+        return thought_delta, text_delta
+
+    def flush(self) -> tuple[str, str]:
+        if not self._buf:
+            return "", ""
+        buf = self._buf
+        self._buf = ""
+        if self._state == "thought":
+            self._has_emitted_thought = True
+            return buf, ""
+        self._state = "body"
+        self._has_emitted_body = True
+        return "", buf
+
+
+def strip_thought_tags(text: str) -> tuple[str, str]:
+    """Extract all <thought>...</thought> blocks from a complete reply string."""
+    splitter = ThoughtStreamSplitter()
+    t1, b1 = splitter.feed(text or "")
+    t2, b2 = splitter.flush()
+    return (t1 + t2).strip(), (b1 + b2).strip()
+
 EventCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 
@@ -402,11 +520,19 @@ class AntigravityAcpClient:
         mcp_servers: list[dict[str, Any]] | None = None,
         *,
         model: str | None = None,
+        system_prompt_append: str | None = None,
     ) -> dict[str, Any]:
-        result = await self.request("session/new", {
+        params: dict[str, Any] = {
             "cwd": self.cwd,
             "mcpServers": mcp_servers or [],
-        })
+        }
+        if system_prompt_append:
+            params["_meta"] = {
+                "antigravity": {
+                    "systemPrompt": {"append": system_prompt_append}
+                }
+            }
+        result = await self.request("session/new", params)
         session_id = str(result.get("sessionId") or result.get("session_id") or "")
         if not session_id:
             raise AntigravityAcpError("session/new did not return a sessionId")
@@ -422,14 +548,22 @@ class AntigravityAcpClient:
         mcp_servers: list[dict[str, Any]] | None = None,
         *,
         model: str | None = None,
+        system_prompt_append: str | None = None,
     ) -> dict[str, Any]:
         if callback:
             self._callbacks[session_id] = callback
-        result = await self.request("session/load", {
+        params: dict[str, Any] = {
             "sessionId": session_id,
             "cwd": self.cwd,
             "mcpServers": mcp_servers or [],
-        })
+        }
+        if system_prompt_append:
+            params["_meta"] = {
+                "antigravity": {
+                    "systemPrompt": {"append": system_prompt_append}
+                }
+            }
+        result = await self.request("session/load", params)
         await self._configure_and_verify(session_id, result, target_model=model)
         return result
 

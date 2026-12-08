@@ -2,6 +2,7 @@ import unittest
 
 from antigravity_acp import (
     AntigravityAcpClient,
+    ThoughtStreamSplitter,
     build_prompt_blocks,
     cache_read_tokens,
     extract_usage,
@@ -105,6 +106,42 @@ class AntigravityAcpTests(unittest.IsolatedAsyncioTestCase):
         changed = await client.ensure_turbo_mode("sid-1", config_result)
         self.assertTrue(changed)
         self.assertEqual(calls, [("sid-1", "mode", "accept-edits")])
+
+    def test_thought_stream_splitter_handles_split_tags_and_tools(self):
+        splitter = ThoughtStreamSplitter()
+        chunks = ["\n<tho", "ught>\n先想想(￣ω￣)", "</tho", "ught>\n\n你好呀", " Jeoi"]
+        thoughts, texts = [], []
+        for ch in chunks:
+            t, b = splitter.feed(ch)
+            thoughts.append(t)
+            texts.append(b)
+        t_end, b_end = splitter.flush()
+        thoughts.append(t_end)
+        texts.append(b_end)
+        self.assertEqual("".join(thoughts), "先想想(￣ω￣)")
+        self.assertEqual("".join(texts), "你好呀 Jeoi")
+
+    def test_thought_stream_splitter_passes_through_without_tag(self):
+        splitter = ThoughtStreamSplitter()
+        t1, b1 = splitter.feed("直接说话")
+        t2, b2 = splitter.feed("继续说")
+        t3, b3 = splitter.flush()
+        self.assertEqual(t1 + t2 + t3, "")
+        self.assertEqual(b1 + b2 + b3, "直接说话继续说")
+
+    def test_thought_stream_splitter_resets_across_tool_calls(self):
+        splitter = ThoughtStreamSplitter()
+        thoughts, texts = [], []
+        for t, b in (
+            splitter.feed("<thought>第一段想法</thought>"),
+            splitter.on_tool_call(),
+            splitter.feed("<thought>查完工具了</thought>\n结果在这"),
+            splitter.flush(),
+        ):
+            thoughts.append(t)
+            texts.append(b)
+        self.assertEqual("".join(thoughts), "第一段想法\n查完工具了")
+        self.assertEqual("".join(texts), "结果在这")
 
 
 if __name__ == "__main__":

@@ -90,10 +90,12 @@ from devin_acp import (
     normalize_mcp_servers,
 )
 from antigravity_acp import (
+    ANTIGRAVITY_THOUGHT_SYSTEM_APPEND,
     AntigravityAcpClient,
     AntigravityAcpError,
     AntigravityModelUnavailable,
     DEFAULT_ANTIGRAVITY_CONTEXT_WINDOW,
+    ThoughtStreamSplitter,
     cache_read_tokens as antigravity_cache_read_tokens,
     extract_usage as extract_antigravity_usage,
 )
@@ -5252,6 +5254,7 @@ async def run_antigravity_background_oneshot(
     latest_usage: dict = {}
     last_cached_tokens = None
     cancelled = False
+    splitter = ThoughtStreamSplitter()
     client = _get_antigravity_client()
     target_model = _antigravity_model_id(session.model)
 
@@ -5270,12 +5273,21 @@ async def run_antigravity_background_oneshot(
         if kind == "agent_message_chunk":
             chunk = _devin_chunk_text(update)
             if chunk:
-                text_parts.append(chunk)
+                t_delta, b_delta = splitter.feed(chunk)
+                if t_delta:
+                    thinking_parts.append(t_delta)
+                if b_delta:
+                    text_parts.append(b_delta)
         elif kind == "agent_thought_chunk":
-            chunk = _devin_chunk_text(update)
-            if chunk:
-                thinking_parts.append(chunk)
+            # Ignore Gemini's server-side English thought summary; Antigravity
+            # channel emits first-person Chinese thoughts via <thought> tags.
+            return
         elif kind == "tool_call":
+            t_delta, b_delta = splitter.on_tool_call()
+            if t_delta:
+                thinking_parts.append(t_delta)
+            if b_delta:
+                text_parts.append(b_delta)
             tools.append(str(_devin_tool_block(update).get("name") or "tool"))
         elif kind == "usage_update":
             latest_usage = extract_antigravity_usage(update)
@@ -5306,10 +5318,12 @@ async def run_antigravity_background_oneshot(
                 tools.clear()
                 latest_usage = {}
                 last_cached_tokens = None
+                splitter = ThoughtStreamSplitter()
                 loaded = await client.load_session(
                     session.antigravity_session_id,
                     mcp_servers=[],
                     model=target_model,
+                    system_prompt_append=ANTIGRAVITY_THOUGHT_SYSTEM_APPEND,
                 )
                 session.antigravity_config_options = _devin_config_options(loaded)
                 session.antigravity_model_actual = (
@@ -5324,6 +5338,11 @@ async def run_antigravity_background_oneshot(
                 result = await client.prompt(
                     session.antigravity_session_id, prompt, on_update
                 )
+            t_tail, b_tail = splitter.flush()
+            if t_tail:
+                thinking_parts.append(t_tail)
+            if b_tail:
+                text_parts.append(b_tail)
 
             if not _session_is_registered(session):
                 return "", "", [], None
@@ -7507,7 +7526,10 @@ async def _create_antigravity_session(session: Session, callback=None) -> dict:
     client = _get_antigravity_client()
     target_model = _antigravity_model_id(session.model)
     result = await client.new_session(
-        callback, mcp_servers=[], model=target_model
+        callback,
+        mcp_servers=[],
+        model=target_model,
+        system_prompt_append=ANTIGRAVITY_THOUGHT_SYSTEM_APPEND,
     )
     session.antigravity_session_id = str(
         result.get("sessionId") or result.get("session_id") or ""
@@ -10334,6 +10356,16 @@ async def run_antigravity(
     client = _get_antigravity_client()
     target_model = _antigravity_model_id(session.model)
     latest_usage: dict = {}
+    splitter = ThoughtStreamSplitter()
+
+    async def _emit_split(thought_delta: str, text_delta: str):
+        if thought_delta:
+            session._current_thinking += thought_delta
+            if not session._in_call:
+                await ws.send_json({"event": "stream:thinking", "text": thought_delta})
+        if text_delta:
+            session._current_text += text_delta
+            await ws.send_json({"event": "stream:text", "text": text_delta})
 
     async def on_update(update: dict):
         nonlocal latest_usage
@@ -10346,14 +10378,15 @@ async def run_antigravity(
         if kind == "agent_message_chunk":
             text = _devin_chunk_text(update)
             if text:
-                session._current_text += text
-                await ws.send_json({"event": "stream:text", "text": text})
+                t_delta, b_delta = splitter.feed(text)
+                await _emit_split(t_delta, b_delta)
         elif kind == "agent_thought_chunk":
-            text = _devin_chunk_text(update)
-            if text:
-                session._current_thinking += text
-                await ws.send_json({"event": "stream:thinking", "text": text})
+            # Ignore Gemini's server-side English thought summary; Antigravity
+            # channel streams first-person Chinese thoughts from <thought> tags.
+            return
         elif kind == "tool_call":
+            t_delta, b_delta = splitter.on_tool_call()
+            await _emit_split(t_delta, b_delta)
             block = _devin_tool_block(update)
             session._current_tools.append(block)
             await ws.send_json({"event": "stream:block", "block": block})
@@ -10402,10 +10435,12 @@ async def run_antigravity(
             if "session" not in err_low and "not found" not in err_low:
                 raise
             client.forget(session.antigravity_session_id)
+            splitter = ThoughtStreamSplitter()
             loaded = await client.load_session(
                 session.antigravity_session_id,
                 mcp_servers=[],
                 model=target_model,
+                system_prompt_append=ANTIGRAVITY_THOUGHT_SYSTEM_APPEND,
             )
             session.antigravity_config_options = _devin_config_options(loaded)
             session.antigravity_model_actual = (
@@ -10421,6 +10456,9 @@ async def run_antigravity(
                 on_update,
                 attachments=attachments,
             )
+
+        t_tail, b_tail = splitter.flush()
+        await _emit_split(t_tail, b_tail)
 
         if result.stop_reason and result.stop_reason != "end_turn":
             log.warning(
