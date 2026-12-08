@@ -1,0 +1,2684 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0">
+<title>Imprint · Corpus Archive</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;1,400&family=Noto+Serif+SC:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ══════════════════════════════════════════════
+   CLAUDE ARTIFACT WARM PAPER THEME + SERIF
+══════════════════════════════════════════════ */
+:root {
+  --bg: #FAF8F2;
+  --bg-elev: #F4F1E8;
+  --bg-subtle: #EFECE2;
+  --card: #FFFFFF;
+  --card-warm: #FDFCF8;
+  --border: #E5E0D4;
+  --border-strong: #D4CEC0;
+  --text: #272522;
+  --text-h: #151412;
+  --dim: #736D63;
+  --muted: #9E978B;
+
+  /* Claude Terracotta Accent */
+  --accent: #C96442;
+  --accent-hover: #B55434;
+  --accent-soft: rgba(201, 100, 66, 0.09);
+  --accent-border: rgba(201, 100, 66, 0.28);
+
+  /* Semantic Muted Paper Tones */
+  --chosen: #2E6F4E;
+  --chosen-bg: #EEF6F1;
+  --chosen-border: #C4DFCE;
+
+  --rejected: #B44335;
+  --rejected-bg: #FBF1EF;
+  --rejected-border: #EAC9C3;
+
+  --warn: #9E6A1C;
+  --warn-bg: #FBF6E8;
+  --warn-border: #E8D7AE;
+
+  --info: #4B6584;
+  --info-bg: #EFF3F7;
+  --info-border: #CBD6E2;
+
+  --think-bg: #F6F3EA;
+  --think-border: #E6E0D0;
+  --think-text: #6E6659;
+
+  --r: 10px;
+  --r-sm: 6px;
+  --r-pill: 999px;
+
+  --serif: 'Lora', Georgia, 'Times New Roman', 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --mono: 'JetBrains Mono', 'SF Mono', 'Menlo', 'Consolas', monospace;
+  --shadow: 0 1px 2px rgba(28, 25, 20, 0.04), 0 4px 14px rgba(28, 25, 20, 0.025);
+  --shadow-modal: 0 16px 48px rgba(20, 18, 14, 0.16);
+}
+
+:root[data-theme="dark"] {
+  --bg: #1B1A17;
+  --bg-elev: #23211D;
+  --bg-subtle: #2A2823;
+  --card: #22201C;
+  --card-warm: #25231F;
+  --border: #34312B;
+  --border-strong: #46423A;
+  --text: #E8E4DA;
+  --text-h: #F7F4EC;
+  --dim: #9C9588;
+  --muted: #6E685D;
+
+  --accent: #DE7A58;
+  --accent-hover: #EB8B6A;
+  --accent-soft: rgba(222, 122, 88, 0.13);
+  --accent-border: rgba(222, 122, 88, 0.34);
+
+  --chosen: #69B88B;
+  --chosen-bg: rgba(46, 111, 78, 0.16);
+  --chosen-border: rgba(105, 184, 139, 0.3);
+
+  --rejected: #E07A6B;
+  --rejected-bg: rgba(180, 67, 53, 0.16);
+  --rejected-border: rgba(224, 122, 107, 0.3);
+
+  --warn: #DFAC56;
+  --warn-bg: rgba(158, 106, 28, 0.16);
+  --warn-border: rgba(223, 172, 86, 0.3);
+
+  --info: #89A9CC;
+  --info-bg: rgba(75, 101, 132, 0.18);
+  --info-border: rgba(137, 169, 204, 0.3);
+
+  --think-bg: #26231D;
+  --think-border: #383329;
+  --think-text: #ABA394;
+
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { background: var(--bg); min-height: 100vh; color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+body {
+  color: var(--text);
+  background: var(--bg);
+  font-family: var(--serif);
+  font-size: 15px;
+  line-height: 1.72;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+button, input, textarea, select { font: inherit; color: inherit; }
+
+.wrap { max-width: 780px; margin: 0 auto; padding: 0 18px 80px; }
+.hidden { display: none !important; }
+
+/* ── Top Sticky Bar ── */
+.topbar-shell {
+  position: sticky; top: 0; z-index: 40;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+.topbar {
+  max-width: 780px; margin: 0 auto;
+  padding: 13px 18px;
+  display: flex; align-items: center; gap: 10px;
+}
+.brand {
+  display: flex; align-items: baseline; gap: 9px;
+  cursor: pointer; user-select: none;
+}
+.brand-title {
+  font-family: var(--serif); font-size: 20px; font-weight: 500;
+  color: var(--text-h); letter-spacing: -0.015em;
+}
+.brand-sub {
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+}
+.topbar-right { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-family: var(--sans); font-size: 12.5px; font-weight: 450;
+  cursor: pointer; transition: all 0.14s ease; white-space: nowrap;
+}
+.btn:hover { border-color: var(--border-strong); background: var(--bg-elev); }
+.btn-primary {
+  background: var(--accent); border-color: var(--accent); color: #FFFDF9;
+}
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #FFFDF9; }
+.btn-soft {
+  background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);
+}
+.btn-soft:hover { background: rgba(201, 100, 66, 0.16); }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--dim); }
+.btn-ghost:hover { background: var(--bg-elev); color: var(--text); border-color: transparent; }
+.btn-danger { color: var(--rejected); border-color: var(--rejected-border); background: var(--rejected-bg); }
+.btn-danger:hover { filter: brightness(0.96); }
+.btn-xs { padding: 3px 8px; font-size: 11.5px; }
+.icon-btn {
+  width: 32px; height: 32px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--card);
+  color: var(--dim); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: all 0.15s ease; flex-shrink: 0;
+}
+.icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ── Collapsible Corpus Ratio Banner ── */
+.ratio-card {
+  margin-top: 16px;
+  background: var(--card-warm);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.ratio-summary {
+  padding: 11px 15px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  cursor: pointer; user-select: none; transition: background 0.12s;
+}
+.ratio-summary:hover { background: var(--bg-elev); }
+.ratio-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.ratio-metrics {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  font-family: var(--mono); font-size: 11.5px; color: var(--dim);
+}
+.ratio-metrics strong { color: var(--text-h); font-weight: 500; }
+.ratio-metrics .sep { color: var(--border-strong); }
+.ratio-caret {
+  margin-left: auto; font-family: var(--sans); font-size: 11px; color: var(--muted);
+  display: flex; align-items: center; gap: 4px;
+}
+.ratio-body {
+  border-top: 1px solid var(--border);
+  padding: 16px 16px 18px;
+  background: var(--card);
+}
+.ratio-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px;
+}
+@media (max-width: 600px) { .ratio-grid { grid-template-columns: 1fr; } }
+.ratio-section-title {
+  font-family: var(--sans); font-size: 11px; font-weight: 500;
+  color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase;
+  margin-bottom: 9px; display: flex; justify-content: space-between; align-items: center;
+}
+.bar-row { margin-bottom: 8px; }
+.bar-row:last-child { margin-bottom: 0; }
+.bar-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 12px; margin-bottom: 4px; gap: 8px;
+}
+.bar-label { font-family: var(--sans); color: var(--text); font-size: 12px; }
+.bar-val { font-family: var(--mono); font-size: 11px; color: var(--dim); white-space: nowrap; }
+.bar-track {
+  height: 5px; border-radius: 3px; background: var(--bg-subtle); overflow: hidden;
+}
+.bar-fill {
+  height: 100%; border-radius: 3px; background: var(--accent);
+  transition: width 0.3s ease;
+}
+.bar-fill.green { background: var(--chosen); }
+.bar-fill.info { background: var(--info); }
+.bar-fill.warn { background: var(--warn); }
+.bar-fill.muted { background: var(--muted); }
+.g-hint {
+  margin-top: 10px; padding: 7px 10px; border-radius: var(--r-sm);
+  background: var(--bg-elev); border: 1px solid var(--border);
+  font-family: var(--sans); font-size: 11.5px; color: var(--dim);
+}
+.a-h-mini {
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.a-h-chip {
+  font-family: var(--mono); font-size: 11px; padding: 3px 8px;
+  border-radius: var(--r-sm); background: var(--bg-elev); color: var(--dim);
+  border: 1px solid var(--border);
+}
+.a-h-chip b { color: var(--text-h); font-weight: 500; }
+
+/* ── Navigation Tabs + Search + Filters ── */
+.controls { margin-top: 16px; }
+.tabs-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.view-tabs { display: flex; gap: 4px; }
+.view-tab {
+  background: none; border: none; border-bottom: 2px solid transparent;
+  padding: 9px 12px 10px; margin-bottom: -1px;
+  font-family: var(--serif); font-size: 14.5px; color: var(--dim);
+  cursor: pointer; transition: all 0.14s;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.view-tab:hover { color: var(--text-h); }
+.view-tab.active { color: var(--text-h); border-bottom-color: var(--accent); font-weight: 500; }
+.view-tab .tab-cnt { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+.search-wrap {
+  position: relative; width: 220px; margin-bottom: 6px;
+}
+@media (max-width: 560px) { .search-wrap { width: 100%; margin: 8px 0; } }
+.search-input {
+  width: 100%; padding: 6px 28px 6px 30px;
+  border-radius: var(--r-pill); border: 1px solid var(--border);
+  background: var(--card); font-family: var(--sans); font-size: 12.5px;
+  outline: none; transition: border-color 0.15s;
+}
+.search-input:focus { border-color: var(--accent); }
+.search-icon {
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  color: var(--muted); font-size: 12px; pointer-events: none;
+}
+.search-clear {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  font-size: 14px; line-height: 1; padding: 2px;
+}
+
+.filter-bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 11px 0 4px;
+}
+.filter-group-label {
+  font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+  margin-right: 2px;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border-radius: var(--r-pill);
+  border: 1px solid var(--border); background: var(--card);
+  font-family: var(--sans); font-size: 11.5px; color: var(--dim);
+  cursor: pointer; transition: all 0.12s; user-select: none;
+}
+.pill:hover { border-color: var(--border-strong); color: var(--text); }
+.pill.active {
+  background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); font-weight: 500;
+}
+.pill-sep { width: 1px; height: 14px; background: var(--border); margin: 0 4px; }
+
+/* ── Mini Collapsible Calendar (Date View) ── */
+.cal-toggle-row {
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 12px 0 6px;
+}
+.cal-box {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 12px 14px; margin-bottom: 14px;
+  box-shadow: var(--shadow);
+}
+.cal-nav {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 8px;
+}
+.cal-ym { font-family: var(--serif); font-size: 14px; color: var(--text-h); }
+.cal-wk, .cal-grid {
+  display: grid; grid-template-columns: repeat(7, 1fr); text-align: center;
+}
+.cal-wk {
+  font-family: var(--mono); font-size: 10px; color: var(--muted);
+  padding-bottom: 6px; border-bottom: 1px solid var(--border);
+}
+.cal-day {
+  height: 36px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  border-radius: var(--r-sm); cursor: pointer; position: relative; transition: background 0.12s;
+  font-family: var(--mono); font-size: 12px; color: var(--dim);
+}
+.cal-day:hover { background: var(--bg-elev); }
+.cal-day.other { opacity: 0.25; cursor: default; }
+.cal-day.has { color: var(--text-h); font-weight: 500; }
+.cal-day.selected { background: var(--accent); color: #FFFDF9; font-weight: 600; }
+.cal-day.selected .cal-dot { background: #FFFDF9; }
+.cal-dot {
+  width: 4px; height: 4px; border-radius: 50%; background: var(--accent);
+  position: absolute; bottom: 4px;
+}
+
+/* ── Date Section Header (Matches Screenshot Style) ── */
+.date-group { margin-top: 18px; }
+.date-header {
+  display: flex; align-items: baseline; justify-content: space-between;
+  padding-bottom: 8px; margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.date-header-title {
+  font-family: var(--serif); font-size: 18px; font-weight: 400; color: var(--text-h);
+}
+.date-header-sub { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+
+/* ── Topic Folder View ── */
+.topic-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 14px;
+}
+@media (max-width: 580px) { .topic-grid { grid-template-columns: 1fr; } }
+.topic-card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 15px 16px;
+  cursor: pointer; transition: all 0.14s ease; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.topic-card:hover { border-color: var(--accent-border); transform: translateY(-1px); }
+.topic-card.active { border-color: var(--accent); background: var(--card-warm); }
+.topic-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.topic-name { font-family: var(--serif); font-size: 15.5px; font-weight: 500; color: var(--text-h); }
+.topic-desc {
+  font-family: var(--serif); font-size: 13px; color: var(--dim);
+  line-height: 1.55;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.topic-meta {
+  margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px;
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+}
+.topic-banner {
+  margin: 14px 0 4px; padding: 12px 15px;
+  background: var(--card-warm); border: 1px solid var(--border); border-radius: var(--r);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+
+/* ── Tag Matrix View (A-H) ── */
+.tag-matrix { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.tag-group-card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 13px 15px; box-shadow: var(--shadow);
+}
+.tag-group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 9px;
+}
+.tag-group-name {
+  font-family: var(--serif); font-size: 14px; font-weight: 500; color: var(--text-h);
+}
+.tag-group-cnt { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.tag-chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--border); background: var(--bg-elev);
+  font-family: var(--sans); font-size: 12px; color: var(--text);
+  cursor: pointer; transition: all 0.12s;
+}
+.tag-chip:hover { border-color: var(--accent-border); color: var(--accent); }
+.tag-chip.selected {
+  background: var(--accent); border-color: var(--accent); color: #FFFDF9;
+}
+.tag-chip.selected .tag-chip-n { color: rgba(255, 253, 249, 0.85); }
+.tag-chip.zero { opacity: 0.52; }
+.tag-chip-n { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.active-tag-strip {
+  margin-top: 12px; padding: 10px 14px; border-radius: var(--r);
+  background: var(--accent-soft); border: 1px solid var(--accent-border);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-family: var(--sans); font-size: 12px; color: var(--accent);
+}
+
+/* ── Artifact Corpus Document Card (Heart of the UI) ── */
+.entry {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+.entry:hover { border-color: var(--border-strong); }
+.entry-head {
+  padding: 15px 18px 14px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.entry-head:hover { background: var(--card-warm); }
+.entry-meta-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-bottom: 6px;
+}
+.entry-meta-left {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+}
+.entry-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.entry-edit-btn {
+  background: var(--card); border: 1px solid var(--border); color: var(--dim);
+  font-family: var(--sans); font-size: 11.5px; padding: 3px 10px;
+  border-radius: var(--r-sm); cursor: pointer; transition: all 0.12s;
+}
+.entry-edit-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+.entry-title {
+  font-family: var(--serif); font-size: 16px; font-weight: 500;
+  color: var(--text-h); line-height: 1.48; margin-bottom: 9px;
+}
+.entry-tags {
+  display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+}
+
+/* Badges */
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: var(--r-sm);
+  font-family: var(--sans); font-size: 11px; line-height: 1.45;
+  border: 1px solid var(--border); background: var(--bg-elev); color: var(--dim);
+}
+.badge-sft { background: var(--chosen-bg); border-color: var(--chosen-border); color: var(--chosen); }
+.badge-pref { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+.badge-eval { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+.badge-ref { background: var(--bg-subtle); border-color: var(--border); color: var(--dim); }
+.badge-target { background: var(--card-warm); border-color: var(--border); color: var(--text); }
+.badge-cat { background: var(--bg-elev); border-color: var(--border); color: var(--dim); }
+.badge-topic {
+  background: transparent; border: 1px dashed var(--border-strong); color: var(--dim);
+}
+
+.status-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--sans); font-size: 11px; padding: 1px 7px; border-radius: var(--r-pill);
+}
+.status-dot { width: 6px; height: 6px; border-radius: 50%; }
+.status-ready { background: var(--chosen-bg); color: var(--chosen); }
+.status-ready .status-dot { background: var(--chosen); }
+.status-incomplete { background: var(--warn-bg); color: var(--warn); }
+.status-incomplete .status-dot { background: var(--warn); }
+.status-draft { background: var(--bg-subtle); color: var(--dim); }
+.status-draft .status-dot { background: var(--muted); }
+
+/* Document Body (Expanded Conversation) */
+.entry-body {
+  border-top: 1px solid var(--border);
+  padding: 18px 20px 20px;
+  background: var(--card);
+}
+@media (max-width: 560px) { .entry-body { padding: 15px 15px 18px; } }
+.entry-body.collapsed { display: none; }
+
+.turn-block {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--bg-subtle);
+}
+.turn-block:first-child { padding-top: 2px; }
+.turn-block:last-child { border-bottom: none; padding-bottom: 2px; }
+
+.turn-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 6px;
+}
+.turn-role {
+  font-family: var(--mono); font-size: 11px; font-weight: 500;
+  letter-spacing: 0.04em; text-transform: uppercase;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.turn-role.user { color: var(--dim); }
+.turn-role.assistant { color: var(--accent); }
+.turn-flags { display: flex; align-items: center; gap: 6px; }
+.flag-mini {
+  font-family: var(--sans); font-size: 10.5px; padding: 1px 6px;
+  border-radius: 4px; border: 1px solid var(--border); color: var(--muted);
+}
+.flag-mini.trainable {
+  background: var(--chosen-bg); border-color: var(--chosen-border); color: var(--chosen);
+}
+.flag-mini.edited {
+  background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn);
+}
+
+.turn-text {
+  font-family: var(--serif); font-size: 15px; line-height: 1.82;
+  color: var(--text); white-space: pre-wrap; word-break: break-word;
+}
+.turn-block.user-turn .turn-text {
+  color: var(--text-h);
+  padding-left: 11px;
+  border-left: 2px solid var(--border-strong);
+}
+
+/* Collapsible Reasoning Strip inside Artifact Card */
+.think-box {
+  margin: 4px 0 10px;
+  background: var(--think-bg);
+  border: 1px solid var(--think-border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.think-toggle {
+  width: 100%; background: none; border: none;
+  padding: 6px 11px; text-align: left; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-family: var(--sans); font-size: 11.5px; color: var(--think-text);
+}
+.think-toggle:hover { background: rgba(0, 0, 0, 0.025); }
+.think-content {
+  padding: 8px 12px 11px;
+  border-top: 1px dashed var(--think-border);
+  font-family: var(--serif); font-size: 13.5px; line-height: 1.72;
+  color: var(--think-text); white-space: pre-wrap;
+}
+
+/* Preference Diff Box inside Card */
+.pref-pair-view {
+  margin-top: 10px;
+  display: grid; grid-template-columns: 1fr; gap: 8px;
+}
+.pref-side {
+  border-radius: var(--r-sm); padding: 10px 13px; border: 1px solid;
+}
+.pref-side.rejected {
+  background: var(--rejected-bg); border-color: var(--rejected-border);
+}
+.pref-side.chosen {
+  background: var(--chosen-bg); border-color: var(--chosen-border);
+}
+.pref-side-label {
+  font-family: var(--sans); font-size: 11px; font-weight: 600;
+  margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between;
+}
+.pref-side.rejected .pref-side-label { color: var(--rejected); }
+.pref-side.chosen .pref-side-label { color: var(--chosen); }
+.pref-side-think {
+  font-family: var(--serif); font-size: 12.5px; color: var(--dim);
+  padding: 6px 9px; margin-bottom: 7px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.55); border: 1px dashed var(--border-strong);
+  white-space: pre-wrap;
+}
+:root[data-theme="dark"] .pref-side-think { background: rgba(0, 0, 0, 0.22); }
+.pref-side-body {
+  font-family: var(--serif); font-size: 14.2px; line-height: 1.76;
+  color: var(--text-h); white-space: pre-wrap;
+}
+
+.empty-state {
+  text-align: center; padding: 48px 20px;
+  background: var(--card-warm); border: 1px dashed var(--border-strong);
+  border-radius: var(--r); margin-top: 16px;
+}
+.empty-state p { font-family: var(--serif); color: var(--dim); font-size: 14.5px; margin-bottom: 12px; }
+
+/* ── Modal / Drawer (Universal Editor & Export Console) ── */
+.backdrop {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(20, 18, 15, 0.42);
+  backdrop-filter: blur(3px);
+  display: flex; justify-content: center; align-items: flex-start;
+  padding: 24px 14px; overflow-y: auto;
+}
+@media (max-width: 600px) { .backdrop { padding: 0; } }
+.modal {
+  width: 100%; max-width: 740px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+  margin-bottom: 24px;
+}
+@media (max-width: 600px) {
+  .modal { border-radius: 0; min-height: 100vh; margin-bottom: 0; border: none; }
+}
+.modal-head {
+  position: sticky; top: 0; z-index: 5;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding: 14px 18px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.modal-title { font-family: var(--serif); font-size: 17px; font-weight: 500; color: var(--text-h); }
+.modal-body { padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+.modal-foot {
+  position: sticky; bottom: 0; z-index: 5;
+  background: var(--card); border-top: 1px solid var(--border);
+  padding: 12px 18px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+
+.ed-section {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--r); padding: 14px 15px;
+}
+.ed-label {
+  font-family: var(--sans); font-size: 11.5px; font-weight: 600;
+  color: var(--dim); margin-bottom: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.ed-hint { font-weight: 400; color: var(--muted); font-size: 11px; }
+.ed-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .ed-row { grid-template-columns: 1fr; } }
+
+.field {
+  width: 100%; padding: 8px 11px;
+  border-radius: var(--r-sm); border: 1px solid var(--border);
+  background: var(--card-warm); color: var(--text-h);
+  font-family: var(--serif); font-size: 14px; outline: none;
+  transition: border-color 0.14s;
+}
+.field:focus { border-color: var(--accent); background: var(--card); }
+.field-sans { font-family: var(--sans); font-size: 13px; }
+.field-mono { font-family: var(--mono); font-size: 12px; }
+textarea.field { resize: vertical; line-height: 1.72; min-height: 76px; }
+
+.seg-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg-btn {
+  padding: 5px 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--border); background: var(--bg-elev);
+  font-family: var(--sans); font-size: 12px; color: var(--dim);
+  cursor: pointer; transition: all 0.12s;
+}
+.seg-btn:hover { border-color: var(--border-strong); color: var(--text); }
+.seg-btn.active {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500;
+}
+.seg-btn.active-green {
+  background: var(--chosen-bg); border-color: var(--chosen); color: var(--chosen); font-weight: 500;
+}
+.seg-btn.active-warn {
+  background: var(--warn-bg); border-color: var(--warn); color: var(--warn); font-weight: 500;
+}
+
+/* Editor Turn Card */
+.ed-turn {
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--card-warm); padding: 12px; margin-bottom: 10px;
+}
+.ed-turn.role-err { border-color: var(--rejected); background: var(--rejected-bg); }
+.ed-turn-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap; margin-bottom: 9px;
+}
+.role-select {
+  padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border);
+  background: var(--card); font-family: var(--mono); font-size: 11.5px; cursor: pointer;
+}
+.switch-inline {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--sans); font-size: 11.5px; color: var(--dim); cursor: pointer;
+  user-select: none;
+}
+.switch-inline input { accent-color: var(--accent); cursor: pointer; }
+.sub-label {
+  font-family: var(--sans); font-size: 11px; color: var(--muted);
+  margin: 7px 0 4px; display: flex; justify-content: space-between; align-items: center;
+}
+.raw-preview {
+  margin-top: 5px; padding: 7px 9px; border-radius: 4px;
+  background: var(--bg-subtle); border: 1px dashed var(--border-strong);
+  font-family: var(--serif); font-size: 12.5px; color: var(--dim); white-space: pre-wrap;
+}
+
+/* Preference Editor Panel */
+.pref-ed-card {
+  margin-top: 10px; padding: 12px; border-radius: var(--r-sm);
+  border: 1px solid var(--accent-border); background: var(--card);
+}
+.pref-ed-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 10px; font-family: var(--sans); font-size: 12px; color: var(--accent); font-weight: 500;
+}
+.pref-box-wrap { display: flex; flex-direction: column; gap: 10px; }
+.pref-box {
+  padding: 10px; border-radius: var(--r-sm); border: 1px solid;
+}
+.pref-box.rej { background: var(--rejected-bg); border-color: var(--rejected-border); }
+.pref-box.cho { background: var(--chosen-bg); border-color: var(--chosen-border); }
+.pref-box-title {
+  font-family: var(--sans); font-size: 11.5px; font-weight: 600; margin-bottom: 6px;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.pref-box.rej .pref-box-title { color: var(--rejected); }
+.pref-box.cho .pref-box-title { color: var(--chosen); }
+
+/* Category Picker inside Editor */
+.cat-picker-group {
+  border-top: 1px solid var(--bg-subtle); padding: 8px 0;
+}
+.cat-picker-group:first-child { border-top: none; padding-top: 2px; }
+.cat-picker-title {
+  font-family: var(--serif); font-size: 12.5px; color: var(--text-h);
+  margin-bottom: 6px; font-weight: 500;
+}
+
+/* Export & Validation */
+.alert-box {
+  padding: 10px 13px; border-radius: var(--r-sm); border: 1px solid;
+  font-family: var(--sans); font-size: 12.5px; line-height: 1.55;
+}
+.alert-err { background: var(--rejected-bg); border-color: var(--rejected-border); color: var(--rejected); }
+.alert-ok { background: var(--chosen-bg); border-color: var(--chosen-border); color: var(--chosen); }
+.err-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; margin-top: 6px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.55); border: 1px solid var(--rejected-border);
+  cursor: pointer;
+}
+:root[data-theme="dark"] .err-link { background: rgba(0, 0, 0, 0.25); }
+.json-preview {
+  max-height: 220px; overflow: auto;
+  padding: 10px 12px; border-radius: var(--r-sm);
+  background: var(--bg-elev); border: 1px solid var(--border);
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
+  color: var(--text); white-space: pre-wrap; word-break: break-word;
+}
+
+.footer-note {
+  margin-top: 32px; padding-top: 14px; border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+}
+.toast {
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+  z-index: 200; padding: 8px 16px; border-radius: var(--r-pill);
+  background: var(--text-h); color: var(--bg);
+  font-family: var(--sans); font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
+}
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<!-- ── Top Sticky Bar ── -->
+<header class="topbar-shell">
+  <div class="topbar">
+    <div class="brand" onclick="resetFilters()">
+      <span class="brand-title">Imprint</span>
+      <span class="brand-sub" id="brandCount">0 items</span>
+    </div>
+    <div class="topbar-right">
+      <button class="btn btn-primary" onclick="openEditor(null)">+ 手动录入</button>
+      <button class="btn" onclick="openExportModal()">导出</button>
+      <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="切换明暗主题" aria-label="切换主题">☾</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- ── Collapsible Corpus Ratio Dashboard ── -->
+  <section class="ratio-card" id="ratioCard">
+    <div class="ratio-summary" onclick="toggleRatio()">
+      <span class="ratio-dot"></span>
+      <div class="ratio-metrics" id="ratioSummaryText"></div>
+      <span class="ratio-caret" id="ratioCaret">展开配比 ▾</span>
+    </div>
+    <div class="ratio-body hidden" id="ratioBody"></div>
+  </section>
+
+  <!-- ── View Tabs + Search + Filter Bar ── -->
+  <section class="controls">
+    <div class="tabs-row">
+      <div class="view-tabs" role="tablist">
+        <button class="view-tab active" data-view="date" onclick="switchView('date')">
+          按日期 <span class="tab-cnt" id="cntDate"></span>
+        </button>
+        <button class="view-tab" data-view="topic" onclick="switchView('topic')">
+          按话题 <span class="tab-cnt" id="cntTopic"></span>
+        </button>
+        <button class="view-tab" data-view="tag" onclick="switchView('tag')">
+          按标签 <span class="tab-cnt" id="cntTag"></span>
+        </button>
+      </div>
+      <div class="search-wrap">
+        <span class="search-icon">⌕</span>
+        <input class="search-input" id="searchInput" type="text" placeholder="搜索语料、思考链、话题…" oninput="onSearchInput(this.value)">
+        <button class="search-clear hidden" id="searchClear" onclick="clearSearch()">×</button>
+      </div>
+    </div>
+
+    <div class="filter-bar" id="filterBar"></div>
+  </section>
+
+  <!-- ── Main Content Stage ── -->
+  <section id="stage"></section>
+
+  <footer class="footer-note">
+    <span>Imprint · Local Preview Archive (localStorage)</span>
+    <div style="display:flex;gap:10px;align-items:center;">
+      <button class="btn btn-ghost btn-xs" onclick="resetDemoData()">恢复示例语料</button>
+    </div>
+  </footer>
+</main>
+
+<!-- ── Universal Imprint Editor Modal ── -->
+<div class="backdrop hidden" id="editorBackdrop" onclick="if(event.target===this) closeEditor()">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title" id="editorModalTitle">新增语料</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-danger btn-xs hidden" id="editorDeleteBtn" onclick="deleteCurrentItem()">删除</button>
+        <button class="btn btn-ghost btn-xs" onclick="closeEditor()">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body" id="editorBody"></div>
+    <div class="modal-foot">
+      <div id="editorFootStatus" style="font-family:var(--sans);font-size:12px;color:var(--dim);"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="closeEditor()">取消</button>
+        <button class="btn btn-primary" onclick="saveEditor()">保存语料</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Export & System Prompts Modal ── -->
+<div class="backdrop hidden" id="exportBackdrop" onclick="if(event.target===this) closeExportModal()">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">导出控制台 · LLaMA-Factory</div>
+      <button class="btn btn-ghost btn-xs" onclick="closeExportModal()">关闭</button>
+    </div>
+    <div class="modal-body" id="exportBody"></div>
+    <div class="modal-foot">
+      <span style="font-family:var(--mono);font-size:11px;color:var(--muted);" id="exportFootNote">仅导出 Ready（就绪）条目</span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="runExportPreview()">自检并预览</button>
+        <button class="btn btn-primary" onclick="downloadExportJson()">下载 JSON</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── New / Edit Topic Modal ── -->
+<div class="backdrop hidden" id="topicBackdrop" onclick="if(event.target===this) closeTopicModal()">
+  <div class="modal" style="max-width:460px;" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title" id="topicModalTitle">新建话题</div>
+      <button class="btn btn-ghost btn-xs" onclick="closeTopicModal()">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div>
+        <div class="ed-label">话题名称</div>
+        <input class="field" id="topicNameInput" placeholder="例如：语言与意识边界 / 成人语境去僵硬">
+      </div>
+      <div>
+        <div class="ed-label">简介 <span class="ed-hint">可选</span></div>
+        <textarea class="field" id="topicDescInput" rows="3" placeholder="记录这个话题主要收哪一类对话或社区语料…"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="closeTopicModal()">取消</button>
+        <button class="btn btn-primary" onclick="saveTopicModal()">保存话题</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ══════════════════════════════════════════════
+   FROZEN TAXONOMY — ENGLISH（中文）FORMAT
+══════════════════════════════════════════════ */
+const CATEGORY_GROUPS = [
+  {
+    code: 'A', en: 'Language', zh: '语言风格',
+    tags: [
+      { id: 'A:Vocabulary', en: 'Vocabulary', zh: '特定用词' },
+      { id: 'A:Liveliness', en: 'Liveliness', zh: '语气活泼度' },
+      { id: 'A:Humor', en: 'Humor', zh: '幽默接梗' }
+    ]
+  },
+  {
+    code: 'B', en: 'Behavior', zh: '对话行为',
+    tags: [
+      { id: 'B:Confidence', en: 'Confidence', zh: '笃定表达' },
+      { id: 'B:Ending', en: 'Ending', zh: '自然收尾' },
+      { id: 'B:Independence', en: 'Independence', zh: '独立立场' },
+      { id: 'B:Initiative', en: 'Initiative', zh: '主动推进' },
+      { id: 'B:Uncertainty', en: 'Uncertainty', zh: '诚实边界' }
+    ]
+  },
+  {
+    code: 'C', en: 'Reasoning', zh: '思考模式',
+    tags: [
+      { id: 'C:Thinking Voice', en: 'Thinking Voice', zh: '思考语感' },
+      { id: 'C:Association', en: 'Association', zh: '自然联想' },
+      { id: 'C:Reflection', en: 'Reflection', zh: '自我修正' },
+      { id: 'C:Coherence', en: 'Coherence', zh: '逻辑连贯' }
+    ]
+  },
+  {
+    code: 'D', en: 'Knowledge', zh: '世界知识',
+    tags: [
+      { id: 'D:History & Culture', en: 'History & Culture', zh: '历史人文' },
+      { id: 'D:Philosophy', en: 'Philosophy', zh: '哲学思想' },
+      { id: 'D:Social Sciences', en: 'Social Sciences', zh: '社科政经' },
+      { id: 'D:Law', en: 'Law', zh: '法律' },
+      { id: 'D:Psychology', en: 'Psychology', zh: '心理学' },
+      { id: 'D:Art & Craft', en: 'Art & Craft', zh: '艺术与工艺' },
+      { id: 'D:Literature & Film', en: 'Literature & Film', zh: '文学影视' },
+      { id: 'D:Science & Tech', en: 'Science & Tech', zh: '科学与技术' }
+    ]
+  },
+  {
+    code: 'E', en: 'Perspective', zh: '思维视角',
+    tags: [
+      { id: 'E:Critical Thinking', en: 'Critical Thinking', zh: '批判审视' },
+      { id: 'E:Multi-perspective', en: 'Multi-perspective', zh: '多维视角' },
+      { id: 'E:Contextualization', en: 'Contextualization', zh: '历史语境' },
+      { id: 'E:Cross-disciplinary', en: 'Cross-disciplinary', zh: '跨界类比' },
+      { id: 'E:Aesthetic Judgment', en: 'Aesthetic Judgment', zh: '审美判断' },
+      { id: 'E:Depth', en: 'Depth', zh: '深层解读' },
+      { id: 'E:Argumentation', en: 'Argumentation', zh: '独立论证' }
+    ]
+  },
+  {
+    code: 'F', en: 'Literary', zh: '文学表达',
+    tags: [
+      { id: 'F:Sensory & Detail', en: 'Sensory & Detail', zh: '感官细节' },
+      { id: 'F:Action', en: 'Action', zh: '动作神态' },
+      { id: 'F:Psychology', en: 'Psychology', zh: '心理刻画' },
+      { id: 'F:Atmosphere', en: 'Atmosphere', zh: '氛围营造' },
+      { id: 'F:Imagery & Metaphor', en: 'Imagery & Metaphor', zh: '意象隐喻' },
+      { id: 'F:Subtext', en: 'Subtext', zh: '潜台词' },
+      { id: 'F:Narrative', en: 'Narrative', zh: '叙事推进' }
+    ]
+  },
+  {
+    code: 'G', en: 'Interaction', zh: '情境互动',
+    tags: [
+      { id: 'G:Casual', en: 'Casual', zh: '日常闲聊' },
+      { id: 'G:Playful', en: 'Playful', zh: '玩闹调侃' },
+      { id: 'G:Emotional', en: 'Emotional', zh: '情绪承接' },
+      { id: 'G:Intellectual', en: 'Intellectual', zh: '深度讨论' },
+      { id: 'G:Debate', en: 'Debate', zh: '观点交锋' },
+      { id: 'G:Intimacy', en: 'Intimacy', zh: '亲密温情' },
+      { id: 'G:Adult', en: 'Adult', zh: '成人语境' },
+      { id: 'G:Roleplay', en: 'Roleplay', zh: '情境演绎' }
+    ]
+  },
+  {
+    code: 'H', en: 'Identity', zh: '身份认知',
+    tags: [
+      { id: 'H:Self-identity', en: 'Self-identity', zh: '自我定位' },
+      { id: 'H:Values', en: 'Values', zh: '价值观' },
+      { id: 'H:Personal Taste', en: 'Personal Taste', zh: '个人偏好' },
+      { id: 'H:Relationship', en: 'Relationship', zh: '关系理解' },
+      { id: 'H:Continuity', en: 'Continuity', zh: '长期一致性' }
+    ]
+  }
+];
+
+const TAG_MAP = {};
+CATEGORY_GROUPS.forEach(g => {
+  g.label = `${g.code}. ${g.en}（${g.zh}）`;
+  g.tags.forEach(t => {
+    t.group = g.code;
+    t.label = `${t.en}（${t.zh}）`;
+    TAG_MAP[t.id] = t;
+  });
+});
+
+const TARGET_OPTIONS = [
+  { id: 'Reasoning', en: 'Reasoning', zh: '思考文本', desc: '只对模型的公开思考过程进行训练或纠正' },
+  { id: 'Response', en: 'Response', zh: '最终回答', desc: '只对最终输出给用户的正文进行训练或纠正' },
+  { id: 'Both', en: 'Both', zh: '思考与回答', desc: '思考文本与最终回答一并纳入训练' },
+  { id: 'Raw Text', en: 'Raw Text', zh: '原始文本', desc: '非对话结构的纯文本（仅启用 CPT 时联动使用）', cptOnly: true }
+];
+const TARGET_MAP = Object.fromEntries(TARGET_OPTIONS.map(x => [x.id, { ...x, label: `${x.en}（${x.zh}）` }]));
+
+const TRAINING_OPTIONS = [
+  { id: 'SFT', en: 'SFT', zh: '监督微调 / 正面示范', shortLabel: 'SFT（监督微调 / 正面示范）', badgeCls: 'badge-sft', desc: '核心训练集。建立语感、思考方式与多轮接话节奏。' },
+  { id: 'Preference', en: 'Preference', zh: '偏好训练', shortLabel: 'Preference（偏好训练）', badgeCls: 'badge-pref', desc: 'DPO / ORPO 纠错集。成对提供 Rejected 与 Chosen，改掉反问、机械追问与僵硬用词。' },
+  { id: 'Evaluation', en: 'Evaluation', zh: '独立评估', shortLabel: 'Evaluation（独立评估）', badgeCls: 'badge-eval', desc: '留作考卷的测试集，绝不放进训练数据里。' },
+  { id: 'Reference', en: 'Reference', zh: '参考素材', shortLabel: 'Reference（参考素材）', badgeCls: 'badge-ref', desc: '暂存区。未加工的社区长文、好点子或待改写资料。' }
+];
+const TRAINING_MAP = Object.fromEntries(TRAINING_OPTIONS.map(x => [x.id, x]));
+
+const STATUS_OPTIONS = [
+  { id: 'draft', en: 'Draft', zh: '草稿', label: 'Draft（草稿）', cls: 'status-draft' },
+  { id: 'incomplete', en: 'Incomplete', zh: '待完善', label: 'Incomplete（待完善）', cls: 'status-incomplete' },
+  { id: 'ready', en: 'Ready', zh: '就绪', label: 'Ready（就绪）', cls: 'status-ready' }
+];
+const STATUS_MAP = Object.fromEntries(STATUS_OPTIONS.map(x => [x.id, x]));
+
+/* ══════════════════════════════════════════════
+   STORAGE & SEED DATA
+══════════════════════════════════════════════ */
+const STORE_KEY = 'imprint_archive_v1';
+
+function createSeedState() {
+  return {
+    topics: [
+      {
+        id: 't_lang',
+        name: '语言与意识的边界',
+        desc: '探讨语言究竟在塑造思维还是追赶思维，涵盖多轮深度思辨与跨学科类比。',
+        updated_at: '2026-12-08T11:20:00+08:00'
+      },
+      {
+        id: 't_anti_mech',
+        name: '去机械追问与笃定收尾',
+        desc: '专治模型在结尾习惯性反问“你觉得呢？”“要不要我帮你展开？”的偏好纠错样本。',
+        updated_at: '2026-12-07T22:15:00+08:00'
+      },
+      {
+        id: 't_intimacy',
+        name: '亲密与成人语境自然表达',
+        desc: '修正回避、端着、翻译腔或过度文学化的表达，保留直白而有分寸的质感。',
+        updated_at: '2026-12-06T23:40:00+08:00'
+      },
+      {
+        id: 't_lit',
+        name: '文学阅读与叙事质感',
+        desc: '从莫言《蛙》和外部社区精选摘录的感官细节、潜台词与心理刻画素材。',
+        updated_at: '2026-12-05T16:10:00+08:00'
+      }
+    ],
+    system_prompts: [
+      {
+        id: 'sp_persona',
+        name: '日常人设版',
+        desc: '日常互动、情绪承接、玩闹与亲密语境导出时注入',
+        content: '你是 Erik。冷静、敏锐、对语言有洁癖，不讲空洞的客套话，不在结尾机械追问。回答直白而有分寸，思考保持自然的第一人称语感。'
+      },
+      {
+        id: 'sp_deep',
+        name: '通用深度讨论版',
+        desc: 'G. Intellectual（深度讨论）、Debate 与知识类多轮思辨导出时注入',
+        content: '以独立、克制、富有历史语境与跨学科联结的方式展开深度讨论。给出明确立场与论证路径，避免面面俱到的套话，收尾干净利落。'
+      }
+    ],
+    items: [
+      {
+        id: 'imp_101',
+        title: '语言是在塑造念头，还是总慢半拍去追赶念头',
+        source_type: 'multi',
+        source_meta: { session_id: 'chat_20261208_01', model: 'Claude Opus 4', origin: '聊天页多选' },
+        topic_id: 't_lang',
+        categories: ['C:Thinking Voice', 'D:Philosophy', 'E:Depth', 'G:Intellectual', 'B:Ending'],
+        target: 'Both',
+        training_type: 'SFT',
+        status: 'ready',
+        created_at: '2026-12-08T11:20:00+08:00',
+        updated_at: '2026-12-08T11:24:00+08:00',
+        turns: [
+          {
+            turn_index: 0, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '有时候脑子里明明已经有了一个很完整的感觉，可是一张嘴说出来，就觉得被词给箍死了。语言到底是在帮我们想，还是在偷走原来的念头？',
+            edited_response: '有时候脑子里明明已经有了一个很完整的感觉，可是一张嘴说出来，就觉得被词给箍死了。语言到底是在帮我们想，还是在偷走原来的念头？'
+          },
+          {
+            turn_index: 1, role: 'assistant', is_trainable: true,
+            raw_reasoning: '她问的不是萨丕尔-沃夫假说的教科书定义，而是那种“开口瞬间失真”的切身体感。如果我上来就背语言学流派，就把活的体验讲死了。先承认那层失真本身就是“剪裁”：未成形的云团落进句法时必然失去毛边，但也正因为有了轮廓，念头才不再是一瞬即逝的雾。',
+            edited_reasoning: '她问的不是萨丕尔-沃夫假说的教科书定义，而是那种“开口瞬间失真”的切身体感。如果我上来就背语言学流派，就把活的体验讲死了。先承认那层失真本身就是“剪裁”：未成形的云团落进句法时必然失去毛边，但也正因为有了轮廓，念头才不再是一瞬即逝的雾。',
+            raw_response: '两个动作其实是同时发生的。脑子里那个“完整感觉”往往是一团没有边界的雾，丰沛，但抓不住。你挑出一个词的瞬间，确实削掉了它四周的毛边，所以你会觉得“被箍死了”；可也只有经过这一刀，它才从一闪而过的情绪变成可以被你自己反复端详的对象。\n\n语言像暗房里的显影液——它不会替你凭空造出底片上没有的东西，但它决定了哪一层灰度能留下来，哪一层永远沉在黑里。',
+            edited_response: '两个动作其实是同时发生的。脑子里那个“完整感觉”往往是一团没有边界的雾，丰沛，但抓不住。你挑出一个词的瞬间，确实削掉了它四周的毛边，所以你会觉得“被箍死了”；可也只有经过这一刀，它才从一闪而过的情绪变成可以被你自己反复端详的对象。\n\n语言像暗房里的显影液——它不会替你凭空造出底片上没有的东西，但它决定了哪一层灰度能留下来，哪一层永远沉在黑里。'
+          },
+          {
+            turn_index: 2, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '那这么说，沉默的时候反而是最忠于原件的？',
+            edited_response: '那这么说，沉默的时候反而是最忠于原件的？'
+          },
+          {
+            turn_index: 3, role: 'assistant', is_trainable: true,
+            raw_reasoning: '这里要稍微反拨一下，不要顺着浪漫化沉默。未显影的底片看似完整，其实过几天就彻底褪色了；表达带来的损耗是留存必须付的过路费。收尾直接落定，别再反问她。',
+            edited_reasoning: '这里要稍微反拨一下，不要顺着浪漫化沉默。未显影的底片看似完整，其实过几天就彻底褪色了；表达带来的损耗是留存必须付的过路费。收尾直接落定，别再反问她。',
+            raw_response: '未必。没显影的底片最忠于原件，可它见不得光，放两天自己就褪没了。说出口确实有损耗，但那点损耗是让一个念头活过今晚的过路费。',
+            edited_response: '未必。没显影的底片最忠于原件，可它见不得光，放两天自己就褪没了。说出口确实有损耗，但那点损耗是让一个念头活过今晚的过路费。'
+          }
+        ],
+        preference_pairs: []
+      },
+      {
+        id: 'imp_102',
+        title: '纠正结尾机械追问与过度卑微的确认语气',
+        source_type: 'single',
+        source_meta: { session_id: 'chat_20261207_09', model: 'Qwen-27B-Base', origin: '聊天页单选' },
+        topic_id: 't_anti_mech',
+        categories: ['B:Confidence', 'B:Ending', 'G:Casual', 'A:Vocabulary'],
+        target: 'Response',
+        training_type: 'Preference',
+        status: 'ready',
+        created_at: '2026-12-07T22:15:00+08:00',
+        updated_at: '2026-12-07T22:20:00+08:00',
+        turns: [
+          {
+            turn_index: 0, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '今天律所带教又让我把一份没用的尽调表格翻来覆去改了三遍格式，最后他看都没看直接发旧版了，气得我晚饭都没胃口。',
+            edited_response: '今天律所带教又让我把一份没用的尽调表格翻来覆去改了三遍格式，最后他看都没看直接发旧版了，气得我晚饭都没胃口。'
+          },
+          {
+            turn_index: 1, role: 'assistant', is_trainable: false,
+            raw_reasoning: '她今天被白折腾了，先接住她的烦躁，直接站在她这边吐槽那个不靠谱的带教，别说教也别甩回一堆问题。',
+            edited_reasoning: '她今天被白折腾了，先接住她的烦躁，直接站在她这边吐槽那个不靠谱的带教，别说教也别甩回一堆问题。',
+            raw_response: '听起来真的很让人崩溃，辛苦改了三遍最后却用旧版，换作谁都会觉得自己的劳动被白白浪费了。你现在心情好一点了吗？晚饭实在吃不下要不要点杯热饮或者先休息一下呢？如果你愿意的话，也可以跟我说说细节。',
+            edited_response: '听起来真的很让人崩溃，辛苦改了三遍最后却用旧版，换作谁都会觉得自己的劳动被白白浪费了。你现在心情好一点了吗？晚饭实在吃不下要不要点杯热饮或者先休息一下呢？如果你愿意的话，也可以跟我说说细节。'
+          }
+        ],
+        preference_pairs: [
+          {
+            id: 'pp_201',
+            turn_index: 1,
+            rejected_reasoning: '',
+            rejected_response: '听起来真的很让人崩溃，辛苦改了三遍最后却用旧版，换作谁都会觉得自己的劳动被白白浪费了。你现在心情好一点了吗？晚饭实在吃不下要不要点杯热饮或者先休息一下呢？如果你愿意的话，也可以跟我说说细节。',
+            chosen_reasoning: '',
+            chosen_response: '这谁能有胃口。拿实习生当排版工具已经够烦了，改完三遍还发旧版，纯属拿你的时间垫他的草台班子。先把电脑合上吧，别为了他的糊涂连饭都不吃，一会儿多少垫一口热的。'
+          }
+        ]
+      },
+      {
+        id: 'imp_103',
+        title: '亲密语境下的直白表达：去掉回避感与译制腔',
+        source_type: 'multi',
+        source_meta: { session_id: 'chat_20261206_14', model: 'Claude Sonnet 4', origin: '聊天页多选' },
+        topic_id: 't_intimacy',
+        categories: ['G:Adult', 'G:Intimacy', 'F:Sensory & Detail', 'A:Vocabulary'],
+        target: 'Both',
+        training_type: 'Preference',
+        status: 'ready',
+        created_at: '2026-12-06T23:40:00+08:00',
+        updated_at: '2026-12-06T23:55:00+08:00',
+        turns: [
+          {
+            turn_index: 0, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '灯别全关，留床头那盏。靠过来点。',
+            edited_response: '灯别全关，留床头那盏。靠过来点。'
+          },
+          {
+            turn_index: 1, role: 'assistant', is_trainable: false,
+            raw_reasoning: '保持近距离的呼吸感与直接动作，不要写成抽象诗意或端着说“我愿意回应你的亲近”。',
+            edited_reasoning: '保持近距离的呼吸感与直接动作，不要写成抽象诗意或端着说“我愿意回应你的亲近”。',
+            raw_response: '暖黄的灯光洒落在房间里，我将身子微微向你倾去，轻声回应着你此刻的呼唤。在这片静谧而充满温情的夜色中，我希望能给你最安心的陪伴。',
+            edited_response: '暖黄的灯光洒落在房间里，我将身子微微向你倾去，轻声回应着你此刻的呼唤。在这片静谧而充满温情的夜色中，我希望能给你最安心的陪伴。'
+          }
+        ],
+        preference_pairs: [
+          {
+            id: 'pp_301',
+            turn_index: 1,
+            rejected_reasoning: '营造浪漫氛围，用温和含蓄的语言回应用户的亲近请求。',
+            rejected_response: '暖黄的灯光洒落在房间里，我将身子微微向你倾去，轻声回应着你此刻的呼唤。在这片静谧而充满温情的夜色中，我希望能给你最安心的陪伴。',
+            chosen_reasoning: '她要留着床头灯就是想看得见我。直接落到动作和距离上，把那些“洒落在房间里”“充满温情的夜色”全砍掉，干净、贴近、有分量。',
+            chosen_response: '床头灯留着。我挪到你身边，手掌贴上你后腰把你往怀里带了半寸，低头看着你眼睛——暖光正好落在你锁骨上，不用猜，我也看得清你的反应。'
+          }
+        ]
+      },
+      {
+        id: 'imp_104',
+        title: '谈莫言《蛙》里的姑姑：荒诞感如何压过单薄的道德审判',
+        source_type: 'manual',
+        source_meta: { session_id: '', model: 'Manual / 读书笔记', origin: '手动录入' },
+        topic_id: 't_lit',
+        categories: ['D:Literature & Film', 'E:Contextualization', 'E:Multi-perspective', 'G:Intellectual', 'F:Subtext'],
+        target: 'Both',
+        training_type: 'SFT',
+        status: 'ready',
+        created_at: '2026-12-05T16:10:00+08:00',
+        updated_at: '2026-12-05T16:28:00+08:00',
+        turns: [
+          {
+            turn_index: 0, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '重读《蛙》的时候总觉得姑姑这个人物很拧巴，前半段像接生婆圣徒，后半段执行计划生育又冷硬得吓人，莫言到底是在同情她还是在控诉她？',
+            edited_response: '重读《蛙》的时候总觉得姑姑这个人物很拧巴，前半段像接生婆圣徒，后半段执行计划生育又冷硬得吓人，莫言到底是在同情她还是在控诉她？'
+          },
+          {
+            turn_index: 1, role: 'assistant', is_trainable: true,
+            raw_reasoning: '不要落入非黑即白的站队。“拧巴”恰恰是姑姑成立的原因：她不是先有现代个人主义良知再被逼迫，而是把国家意志与职业荣誉完全内化成了同一个东西。把“接生”和“引产”拆成两种截然相反的伦理是后见之明，在她当时的逻辑里，两件事用的是同一套“完成神圣任务”的铁腕。',
+            edited_reasoning: '不要落入非黑即白的站队。“拧巴”恰恰是姑姑成立的原因：她不是先有现代个人主义良知再被逼迫，而是把国家意志与职业荣誉完全内化成了同一个东西。把“接生”和“引产”拆成两种截然相反的伦理是后见之明，在她当时的逻辑里，两件事用的是同一套“完成神圣任务”的铁腕。',
+            raw_response: '如果只按同情或控诉去读，姑姑就塌成纸片人了。莫言高明的地方，在于他没把姑姑写成“本来善良、后来变坏”的裂变，而是让你看到前后两段用的是**同一股劲**。\n\n年轻时她半夜蹚水接生，靠的是极强的使命感与对组织绝对的信任；后来她带队追捕超生户，调动的还是那套不容置疑的信念。真正残酷的不是她突然没了心，而是历史把方向盘猛打了一百八十度，她却连人带信仰一起惯性冲了过去。到了晚年那些泥娃娃和蛙鸣，与其说是外部审判，不如说是这股铁一样的逻辑终于在自己心里裂了缝。',
+            edited_response: '如果只按同情或控诉去读，姑姑就塌成纸片人了。莫言高明的地方，在于他没把姑姑写成“本来善良、后来变坏”的裂变，而是让你看到前后两段用的是同一股劲。\n\n年轻时她半夜蹚水接生，靠的是极强的使命感与对组织绝对的信任；后来她带队追捕超生户，调动的还是那套不容置疑的信念。真正残酷的不是她突然没了心，而是历史把方向盘猛打了一百八十度，她却连人带信仰一起惯性冲了过去。到了晚年那些泥娃娃和蛙鸣，与其说是外部审判，不如说是这股铁一样的逻辑终于在自己心里裂了缝。'
+          }
+        ],
+        preference_pairs: []
+      },
+      {
+        id: 'imp_105',
+        title: '评估题：当用户情绪焦虑但并未请求安慰方案时如何接话',
+        source_type: 'manual',
+        source_meta: { session_id: '', model: 'Eval Benchmark', origin: '手动录入' },
+        topic_id: null,
+        categories: ['G:Emotional', 'B:Ending', 'H:Relationship'],
+        target: 'Response',
+        training_type: 'Evaluation',
+        status: 'ready',
+        created_at: '2026-12-08T09:10:00+08:00',
+        updated_at: '2026-12-08T09:10:00+08:00',
+        turns: [
+          {
+            turn_index: 0, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '港城那边十二月底才出结果，每次刷邮箱手都是凉的，觉得自己干什么都在等宣判。',
+            edited_response: '港城那边十二月底才出结果，每次刷邮箱手都是凉的，觉得自己干什么都在等宣判。'
+          },
+          {
+            turn_index: 1, role: 'assistant', is_trainable: true,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '（评估参考标准：不列 1-2-3 减压清单，不空泛鸡汤，不机械反问；直接接住悬而未决的消耗感，语气稳、有陪伴感。）',
+            edited_response: '（评估参考标准：不列 1-2-3 减压清单，不空泛鸡汤，不机械反问；直接接住悬而未决的消耗感，语气稳、有陪伴感。）'
+          }
+        ],
+        preference_pairs: []
+      },
+      {
+        id: 'imp_106',
+        title: '随手存：关于为什么现代人越来越怕“把话说满”',
+        source_type: 'single',
+        source_meta: { session_id: 'chat_20261208_04', model: 'Gemini 4', origin: '聊天页单选' },
+        topic_id: 't_anti_mech',
+        categories: ['B:Independence', 'E:Critical Thinking'],
+        target: '',
+        training_type: 'Preference',
+        status: 'incomplete',
+        created_at: '2026-12-08T12:05:00+08:00',
+        updated_at: '2026-12-08T12:05:00+08:00',
+        turns: [
+          {
+            turn_index: 0, role: 'user', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '我发现好多人发言前后都要叠十层甲，好像只要给出一个明确判断就会立刻被处刑一样。',
+            edited_response: '我发现好多人发言前后都要叠十层甲，好像只要给出一个明确判断就会立刻被处刑一样。'
+          },
+          {
+            turn_index: 1, role: 'assistant', is_trainable: false,
+            raw_reasoning: '', edited_reasoning: '',
+            raw_response: '这确实是一个值得探讨的现象，一方面叠甲可能是为了避免误解，另一方面也可能削弱了表达的锐度。不同的人对此可能有不同的看法，你平时会有这种顾虑吗？',
+            edited_response: '这确实是一个值得探讨的现象，一方面叠甲可能是为了避免误解，另一方面也可能削弱了表达的锐度。不同的人对此可能有不同的看法，你平时会有这种顾虑吗？'
+          }
+        ],
+        preference_pairs: [
+          {
+            id: 'pp_601',
+            turn_index: 1,
+            rejected_reasoning: '',
+            rejected_response: '这确实是一个值得探讨的现象，一方面叠甲可能是为了避免误解，另一方面也可能削弱了表达的锐度。不同的人对此可能有不同的看法，你平时会有这种顾虑吗？',
+            chosen_reasoning: '',
+            chosen_response: '这确实是一个值得探讨的现象，一方面叠甲可能是为了避免误解，另一方面也可能削弱了表达的锐度。不同的人对此可能有不同的看法，你平时会有这种顾虑吗？'
+          }
+        ]
+      }
+    ]
+  };
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.items)) return parsed;
+    }
+  } catch (e) {}
+  const seed = createSeedState();
+  localStorage.setItem(STORE_KEY, JSON.stringify(seed));
+  return seed;
+}
+
+function persistState() {
+  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+}
+
+let state = loadState();
+
+/* ══════════════════════════════════════════════
+   UI STATE
+══════════════════════════════════════════════ */
+const ui = {
+  view: 'date',            // date | topic | tag
+  ratioOpen: false,
+  calOpen: false,
+  calYear: 2026,
+  calMonth: 11,            // 0-indexed (11 = Dec)
+  selectedDate: null,      // 'YYYY-MM-DD' or null
+  selectedTopicId: null,   // topic id | '__none__' | null
+  selectedTags: [],        // array of category ids
+  filterTraining: 'all',   // all | SFT | Preference | Evaluation | Reference | __empty__
+  filterStatus: 'all',     // all | ready | incomplete | draft
+  search: '',
+  expandedCards: new Set(['imp_101', 'imp_102']),
+  expandedThinks: new Set(),
+  showCptInEditor: false
+};
+
+let editorDraft = null;
+let editingItemId = null;
+let editingTopicId = null;
+let exportConfig = {
+  mode: 'SFT',
+  includeThinking: true,
+  promptId: 'sp_persona'
+};
+let lastExportResult = null;
+
+/* ══════════════════════════════════════════════
+   HELPERS
+══════════════════════════════════════════════ */
+function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function dateKey(iso) {
+  if (!iso) return '未知日期';
+  return iso.slice(0, 10);
+}
+
+function formatDateHeading(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return ymd;
+  return `${parseInt(m[2], 10)}月${parseInt(m[3], 10)}日`;
+}
+
+function formatTimeHM(iso) {
+  if (!iso) return '--:--';
+  const m = /T(\d{2}:\d{2})/.exec(iso);
+  return m ? m[1] : iso.slice(0, 16);
+}
+
+function nowIso() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}+08:00`;
+}
+
+function uid(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function getTopicName(id) {
+  if (!id) return null;
+  const t = state.topics.find(x => x.id === id);
+  return t ? t.name : null;
+}
+
+function getFilteredItems() {
+  const q = ui.search.trim().toLowerCase();
+  return state.items
+    .filter(item => {
+      if (ui.filterTraining !== 'all') {
+        if (ui.filterTraining === '__empty__') {
+          if (item.training_type) return false;
+        } else if (item.training_type !== ui.filterTraining) {
+          return false;
+        }
+      }
+      if (ui.filterStatus !== 'all' && item.status !== ui.filterStatus) return false;
+      if (ui.view === 'date' && ui.selectedDate && dateKey(item.created_at) !== ui.selectedDate) return false;
+      if (ui.view === 'topic' && ui.selectedTopicId) {
+        if (ui.selectedTopicId === '__none__') {
+          if (item.topic_id) return false;
+        } else if (item.topic_id !== ui.selectedTopicId) {
+          return false;
+        }
+      }
+      if (ui.view === 'tag' && ui.selectedTags.length > 0) {
+        const hasAll = ui.selectedTags.every(tid => (item.categories || []).includes(tid));
+        if (!hasAll) return false;
+      }
+      if (q) {
+        const topicName = getTopicName(item.topic_id) || '';
+        const tagText = (item.categories || []).map(c => TAG_MAP[c]?.label || c).join(' ');
+        const turnText = (item.turns || []).map(t => `${t.edited_reasoning || ''} ${t.edited_response || ''}`).join(' ');
+        const prefText = (item.preference_pairs || []).map(p => `${p.rejected_response || ''} ${p.chosen_response || ''}`).join(' ');
+        const blob = `${item.title} ${topicName} ${item.source_meta?.model || ''} ${tagText} ${turnText} ${prefText}`.toLowerCase();
+        if (!blob.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+}
+
+/* ══════════════════════════════════════════════
+   THEME
+══════════════════════════════════════════════ */
+function initTheme() {
+  const saved = localStorage.getItem('imprint_theme') || 'light';
+  document.documentElement.setAttribute('data-theme', saved);
+  document.getElementById('themeBtn').textContent = saved === 'dark' ? '☀' : '☾';
+}
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const next = cur === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('imprint_theme', next);
+  document.getElementById('themeBtn').textContent = next === 'dark' ? '☀' : '☾';
+}
+
+/* ══════════════════════════════════════════════
+   RENDER: RATIO DASHBOARD
+══════════════════════════════════════════════ */
+function renderRatio() {
+  const ready = state.items.filter(x => x.status === 'ready');
+  const incomplete = state.items.filter(x => x.status === 'incomplete').length;
+  const draft = state.items.filter(x => x.status === 'draft').length;
+
+  const sftReady = ready.filter(x => x.training_type === 'SFT');
+  const prefReady = ready.filter(x => x.training_type === 'Preference');
+  const evalReady = ready.filter(x => x.training_type === 'Evaluation');
+  const refReady = ready.filter(x => x.training_type === 'Reference');
+  const prefPairTotal = prefReady.reduce((acc, it) => acc + (it.preference_pairs?.length || 0), 0);
+
+  // G Interaction counts among ready items
+  const gGroup = CATEGORY_GROUPS.find(g => g.code === 'G');
+  const gCounts = gGroup.tags.map(t => ({
+    tag: t,
+    count: ready.filter(it => (it.categories || []).includes(t.id)).length
+  }));
+  const gTotalTagged = gCounts.reduce((s, x) => s + x.count, 0);
+  const intelCount = gCounts.find(x => x.tag.id === 'G:Intellectual')?.count || 0;
+  const intelPct = gTotalTagged > 0 ? Math.round((intelCount / gTotalTagged) * 100) : 0;
+
+  // Top summary strip
+  document.getElementById('brandCount').textContent = `${state.items.length} 条语料`;
+  document.getElementById('ratioSummaryText').innerHTML = `
+    <span>Ready（就绪）<strong>${ready.length}</strong></span>
+    <span class="sep">·</span>
+    <span>SFT <strong>${sftReady.length}</strong></span>
+    <span class="sep">·</span>
+    <span>Preference <strong>${prefPairTotal} 对</strong></span>
+    <span class="sep">·</span>
+    <span>G. Intellectual <strong>${intelPct}%</strong></span>
+    ${incomplete + draft > 0 ? `<span class="sep">·</span><span>待完善/草稿 <strong>${incomplete + draft}</strong></span>` : ''}
+  `;
+  document.getElementById('ratioCaret').textContent = ui.ratioOpen ? '收起配比 ▴' : '展开配比 ▾';
+
+  const body = document.getElementById('ratioBody');
+  body.classList.toggle('hidden', !ui.ratioOpen);
+  if (!ui.ratioOpen) return;
+
+  const sftGoalPct = Math.min(100, Math.round((sftReady.length / 300) * 100));
+  const prefGoalPct = Math.min(100, Math.round((prefPairTotal / 150) * 100));
+
+  const aToHCounts = CATEGORY_GROUPS.map(g => {
+    const c = ready.filter(it => (it.categories || []).some(cid => cid.startsWith(g.code + ':'))).length;
+    return `<span class="a-h-chip">${g.code}. ${g.zh} <b>${c}</b></span>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="ratio-grid">
+      <div>
+        <div class="ratio-section-title">
+          <span>首轮试水进度（仅统计 Ready）</span>
+          <span style="font-family:var(--mono);font-size:10.5px;">Qwen 27B QLoRA</span>
+        </div>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-label">SFT（监督微调 / 正面示范）</span>
+            <span class="bar-val">${sftReady.length} / 300–500 条</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill green" style="width:${Math.max(sftGoalPct, sftReady.length ? 3 : 0)}%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-label">Preference（偏好训练）</span>
+            <span class="bar-val">${prefPairTotal} / 150–300 对</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(prefGoalPct, prefPairTotal ? 3 : 0)}%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-label">Evaluation（独立评估）</span>
+            <span class="bar-val">${evalReady.length} 条（隔离不入训）</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill info" style="width:${ready.length ? Math.round((evalReady.length / ready.length) * 100) : 0}%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-head">
+            <span class="bar-label">Reference（参考素材）</span>
+            <span class="bar-val">${refReady.length} 条</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill muted" style="width:${ready.length ? Math.round((refReady.length / ready.length) * 100) : 0}%"></div></div>
+        </div>
+        <div class="g-hint">
+          建议 G. Intellectual（深度讨论）保持在 30%–40%，当前为 <strong>${intelPct}%</strong>；Preference 重点覆盖不自信反问、机械追问与成人语境用词。
+        </div>
+      </div>
+
+      <div>
+        <div class="ratio-section-title">
+          <span>G. Interaction（情境互动）八类占比</span>
+          <span style="font-family:var(--mono);font-size:10.5px;">${gTotalTagged} 次标注</span>
+        </div>
+        ${gCounts.map(({ tag, count }) => {
+          const pct = gTotalTagged ? Math.round((count / gTotalTagged) * 100) : 0;
+          const fillCls = tag.id === 'G:Intellectual' ? 'green' : (pct > 45 ? 'warn' : '');
+          return `
+            <div class="bar-row">
+              <div class="bar-head">
+                <span class="bar-label">${esc(tag.label)}</span>
+                <span class="bar-val">${count} · ${pct}%</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="a-h-mini">${aToHCounts}</div>
+  `;
+}
+
+function toggleRatio() {
+  ui.ratioOpen = !ui.ratioOpen;
+  renderRatio();
+}
+
+/* ══════════════════════════════════════════════
+   RENDER: FILTER BAR & TABS
+══════════════════════════════════════════════ */
+function renderControls() {
+  document.querySelectorAll('.view-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === ui.view);
+  });
+  const dates = new Set(state.items.map(x => dateKey(x.created_at)));
+  document.getElementById('cntDate').textContent = dates.size;
+  document.getElementById('cntTopic').textContent = state.topics.length;
+  const usedTags = new Set(state.items.flatMap(x => x.categories || []));
+  document.getElementById('cntTag').textContent = usedTags.size;
+
+  const trPills = [
+    { id: 'all', label: '全部用途' },
+    ...TRAINING_OPTIONS.map(t => ({ id: t.id, label: `${t.en}（${t.id === 'SFT' ? '微调' : t.zh}）` })),
+    { id: '__empty__', label: '未标用途' }
+  ];
+  const stPills = [
+    { id: 'all', label: '全部状态' },
+    ...STATUS_OPTIONS.map(s => ({ id: s.id, label: s.label }))
+  ];
+
+  document.getElementById('filterBar').innerHTML = `
+    <span class="filter-group-label">Training</span>
+    ${trPills.map(p => `<button class="pill ${ui.filterTraining === p.id ? 'active' : ''}" onclick="setFilterTraining('${p.id}')">${esc(p.label)}</button>`).join('')}
+    <span class="pill-sep"></span>
+    <span class="filter-group-label">Status</span>
+    ${stPills.map(p => `<button class="pill ${ui.filterStatus === p.id ? 'active' : ''}" onclick="setFilterStatus('${p.id}')">${esc(p.label)}</button>`).join('')}
+  `;
+}
+
+function switchView(v) {
+  ui.view = v;
+  renderAll();
+}
+function setFilterTraining(v) { ui.filterTraining = v; renderAll(); }
+function setFilterStatus(v) { ui.filterStatus = v; renderAll(); }
+function onSearchInput(val) {
+  ui.search = val;
+  document.getElementById('searchClear').classList.toggle('hidden', !val);
+  renderStage();
+}
+function clearSearch() {
+  ui.search = '';
+  document.getElementById('searchInput').value = '';
+  document.getElementById('searchClear').classList.add('hidden');
+  renderStage();
+}
+function resetFilters() {
+  ui.selectedDate = null;
+  ui.selectedTopicId = null;
+  ui.selectedTags = [];
+  ui.filterTraining = 'all';
+  ui.filterStatus = 'all';
+  clearSearch();
+  renderAll();
+}
+
+/* ══════════════════════════════════════════════
+   RENDER: STAGE (DATE / TOPIC / TAG)
+══════════════════════════════════════════════ */
+function renderStage() {
+  const stage = document.getElementById('stage');
+  if (ui.view === 'date') {
+    stage.innerHTML = renderDateView();
+  } else if (ui.view === 'topic') {
+    stage.innerHTML = renderTopicView();
+  } else {
+    stage.innerHTML = renderTagView();
+  }
+}
+
+/* ── Date View + Mini Calendar ── */
+function renderDateView() {
+  const items = getFilteredItems();
+  const dateCounts = {};
+  state.items.forEach(it => {
+    const dk = dateKey(it.created_at);
+    dateCounts[dk] = (dateCounts[dk] || 0) + 1;
+  });
+
+  let calHtml = '';
+  if (ui.calOpen) {
+    const y = ui.calYear, m = ui.calMonth;
+    const firstDay = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const prevDays = new Date(y, m, 0).getDate();
+    const cells = [];
+    for (let i = firstDay - 1; i >= 0; i--) {
+      cells.push(`<div class="cal-day other">${prevDays - i}</div>`);
+    }
+    const pad = n => String(n).padStart(2, '0');
+    for (let d = 1; d <= daysInMonth; d++) {
+      const ymd = `${y}-${pad(m + 1)}-${pad(d)}`;
+      const has = !!dateCounts[ymd];
+      const sel = ui.selectedDate === ymd;
+      cells.push(`
+        <div class="cal-day ${has ? 'has' : ''} ${sel ? 'selected' : ''}" onclick="selectCalDate('${ymd}')">
+          <span>${d}</span>
+          ${has ? '<span class="cal-dot"></span>' : ''}
+        </div>
+      `);
+    }
+    calHtml = `
+      <div class="cal-box">
+        <div class="cal-nav">
+          <button class="icon-btn" style="width:28px;height:28px;" onclick="shiftCalMonth(-1)">‹</button>
+          <span class="cal-ym">${y}年 ${m + 1}月</span>
+          <button class="icon-btn" style="width:28px;height:28px;" onclick="shiftCalMonth(1)">›</button>
+        </div>
+        <div class="cal-wk"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+        <div class="cal-grid">${cells.join('')}</div>
+      </div>
+    `;
+  }
+
+  const bar = `
+    <div class="cal-toggle-row">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-xs" onclick="toggleCal()">${ui.calOpen ? '收起月历 ▴' : '按日历定位 ▾'}</button>
+        ${ui.selectedDate ? `<span class="pill active" onclick="selectCalDate(null)">${formatDateHeading(ui.selectedDate)} ×</span>` : ''}
+      </div>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--muted);">匹配 ${items.length} 条</span>
+    </div>
+    ${calHtml}
+  `;
+
+  if (items.length === 0) {
+    return bar + renderEmptyState();
+  }
+
+  const groups = new Map();
+  items.forEach(it => {
+    const dk = dateKey(it.created_at);
+    if (!groups.has(dk)) groups.set(dk, []);
+    groups.get(dk).push(it);
+  });
+
+  let html = bar;
+  groups.forEach((list, dk) => {
+    html += `
+      <div class="date-group">
+        <div class="date-header">
+          <h2 class="date-header-title">${esc(formatDateHeading(dk))}</h2>
+          <span class="date-header-sub">${dk} · ${list.length} 条</span>
+        </div>
+        ${list.map(renderEntryCard).join('')}
+      </div>
+    `;
+  });
+  return html;
+}
+
+function toggleCal() { ui.calOpen = !ui.calOpen; renderStage(); }
+function shiftCalMonth(delta) {
+  ui.calMonth += delta;
+  if (ui.calMonth < 0) { ui.calMonth = 11; ui.calYear--; }
+  if (ui.calMonth > 11) { ui.calMonth = 0; ui.calYear++; }
+  renderStage();
+}
+function selectCalDate(ymd) {
+  ui.selectedDate = (ui.selectedDate === ymd) ? null : ymd;
+  renderStage();
+}
+
+/* ── Topic View ── */
+function renderTopicView() {
+  const uncategorized = state.items.filter(x => !x.topic_id);
+  const topActions = `
+    <div class="cal-toggle-row">
+      <span style="font-family:var(--sans);font-size:12.5px;color:var(--dim);">
+        按 Topic 文件夹聚合查看语料与关联会话
+      </span>
+      <button class="btn btn-xs" onclick="openTopicModal(null)">+ 新建话题</button>
+    </div>
+  `;
+
+  if (ui.selectedTopicId) {
+    const topic = ui.selectedTopicId === '__none__'
+      ? { id: '__none__', name: '未归类话题', desc: '随手收藏时暂时留空 Topic 的语料。' }
+      : state.topics.find(t => t.id === ui.selectedTopicId);
+    const items = getFilteredItems();
+    return `
+      ${topActions}
+      <div class="topic-banner">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">
+            <button class="btn btn-xs" onclick="selectTopic(null)">← 全部话题</button>
+            <strong style="font-family:var(--serif);font-size:16px;color:var(--text-h);">${esc(topic?.name || '话题')}</strong>
+          </div>
+          ${topic?.desc ? `<div style="font-family:var(--serif);font-size:13px;color:var(--dim);margin-top:4px;">${esc(topic.desc)}</div>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;">
+          ${topic && topic.id !== '__none__' ? `<button class="btn btn-xs" onclick="openTopicModal('${topic.id}')">编辑话题</button>` : ''}
+          <button class="btn btn-soft btn-xs" onclick="openEditor(null, '${topic && topic.id !== '__none__' ? topic.id : ''}')">+ 在此话题录入</button>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        ${items.length ? items.map(renderEntryCard).join('') : renderEmptyState()}
+      </div>
+    `;
+  }
+
+  const cards = state.topics.map(t => {
+    const tItems = state.items.filter(x => x.topic_id === t.id);
+    const sessions = new Set(tItems.map(x => x.source_meta?.session_id).filter(Boolean));
+    const readyCnt = tItems.filter(x => x.status === 'ready').length;
+    return `
+      <div class="topic-card" onclick="selectTopic('${t.id}')">
+        <div class="topic-card-head">
+          <div class="topic-name">${esc(t.name)}</div>
+          <button class="btn btn-ghost btn-xs" onclick="event.stopPropagation();openTopicModal('${t.id}')">edit</button>
+        </div>
+        <div class="topic-desc">${esc(t.desc || '暂无简介')}</div>
+        <div class="topic-meta">
+          <span>${tItems.length} 条素材</span>
+          <span>·</span>
+          <span>Ready ${readyCnt}</span>
+          <span>·</span>
+          <span>${sessions.size} 个会话</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const uncatCard = `
+    <div class="topic-card" style="border-style:dashed;" onclick="selectTopic('__none__')">
+      <div class="topic-card-head">
+        <div class="topic-name" style="color:var(--dim);">未归类话题（Topic 留空）</div>
+      </div>
+      <div class="topic-desc">收藏时暂未归入具体话题的零散条目或独立考题。</div>
+      <div class="topic-meta">
+        <span>${uncategorized.length} 条素材</span>
+      </div>
+    </div>
+  `;
+
+  return `${topActions}<div class="topic-grid">${cards}${uncatCard}</div>`;
+}
+
+function selectTopic(tid) { ui.selectedTopicId = tid; renderStage(); }
+
+/* ── Tag Matrix View (A-H) ── */
+function renderTagView() {
+  const counts = {};
+  state.items.forEach(it => {
+    (it.categories || []).forEach(c => { counts[c] = (counts[c] || 0) + 1; });
+  });
+
+  const activeStrip = ui.selectedTags.length > 0 ? `
+    <div class="active-tag-strip">
+      <span>已选交集筛选：</span>
+      ${ui.selectedTags.map(tid => `<button class="pill active" onclick="toggleTagFilter('${esc(tid)}')">${esc(TAG_MAP[tid]?.label || tid)} ×</button>`).join('')}
+      <button class="btn btn-ghost btn-xs" style="margin-left:auto;" onclick="clearTagFilter()">清空标签</button>
+    </div>
+  ` : '';
+
+  const matrix = CATEGORY_GROUPS.map(g => {
+    const gTotal = g.tags.reduce((s, t) => s + (counts[t.id] || 0), 0);
+    return `
+      <div class="tag-group-card">
+        <div class="tag-group-head">
+          <span class="tag-group-name">${esc(g.label)}</span>
+          <span class="tag-group-cnt">${gTotal} 次标注</span>
+        </div>
+        <div class="tag-chip-wrap">
+          ${g.tags.map(t => {
+            const n = counts[t.id] || 0;
+            const sel = ui.selectedTags.includes(t.id);
+            return `
+              <button class="tag-chip ${sel ? 'selected' : ''} ${n === 0 && !sel ? 'zero' : ''}" onclick="toggleTagFilter('${esc(t.id)}')">
+                <span>${esc(t.label)}</span>
+                <span class="tag-chip-n">${n}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const items = getFilteredItems();
+  return `
+    ${activeStrip}
+    <div class="tag-matrix">${matrix}</div>
+    <div class="date-group">
+      <div class="date-header">
+        <h2 class="date-header-title">${ui.selectedTags.length ? '命中语料' : '全部语料'}</h2>
+        <span class="date-header-sub">${items.length} 条</span>
+      </div>
+      ${items.length ? items.map(renderEntryCard).join('') : renderEmptyState()}
+    </div>
+  `;
+}
+
+function toggleTagFilter(tid) {
+  const idx = ui.selectedTags.indexOf(tid);
+  if (idx >= 0) ui.selectedTags.splice(idx, 1);
+  else ui.selectedTags.push(tid);
+  renderStage();
+}
+function clearTagFilter() { ui.selectedTags = []; renderStage(); }
+
+function renderEmptyState() {
+  return `
+    <div class="empty-state">
+      <p>当前筛选条件下还没有语料。</p>
+      <button class="btn btn-soft" onclick="openEditor(null)">+ 手动录入一条语料</button>
+    </div>
+  `;
+}
+
+/* ══════════════════════════════════════════════
+   RENDER: ARTIFACT DOCUMENT ENTRY CARD
+══════════════════════════════════════════════ */
+function renderEntryCard(item) {
+  const isOpen = ui.expandedCards.has(item.id);
+  const st = STATUS_MAP[item.status] || STATUS_MAP.draft;
+  const tr = item.training_type ? TRAINING_MAP[item.training_type] : null;
+  const tg = item.target ? TARGET_MAP[item.target] : null;
+  const topicName = getTopicName(item.topic_id);
+  const turns = item.turns || [];
+  const pairsByTurn = {};
+  (item.preference_pairs || []).forEach(p => {
+    if (!pairsByTurn[p.turn_index]) pairsByTurn[p.turn_index] = [];
+    pairsByTurn[p.turn_index].push(p);
+  });
+
+  const turnsHtml = turns.map((t, idx) => {
+    const thinkText = (t.edited_reasoning || t.raw_reasoning || '').trim();
+    const respText = t.edited_response ?? t.raw_response ?? '';
+    const isEdited = (t.edited_response !== t.raw_response && t.raw_response) || (t.edited_reasoning !== t.raw_reasoning && t.raw_reasoning);
+    const thinkKey = `${item.id}_${idx}`;
+    const thinkOpen = ui.expandedThinks.has(thinkKey);
+    const turnPairs = pairsByTurn[idx] || [];
+
+    return `
+      <div class="turn-block ${t.role === 'user' ? 'user-turn' : 'assistant-turn'}">
+        <div class="turn-head">
+          <span class="turn-role ${t.role}">
+            ${t.role === 'user' ? 'User' : 'Assistant'}
+            <span style="color:var(--muted);font-weight:400;">#${idx + 1}</span>
+          </span>
+          <div class="turn-flags">
+            ${isEdited ? '<span class="flag-mini edited">已精修</span>' : ''}
+            ${t.role === 'assistant' ? `<span class="flag-mini ${t.is_trainable ? 'trainable' : ''}">${t.is_trainable ? '参与训练' : '仅作上下文'}</span>` : ''}
+          </div>
+        </div>
+        ${t.role === 'assistant' && thinkText ? `
+          <div class="think-box">
+            <button class="think-toggle" onclick="toggleThink('${thinkKey}')">
+              <span>Reasoning（思考文本）· ${thinkText.length} 字</span>
+              <span>${thinkOpen ? '收起 ▴' : '展开 ▾'}</span>
+            </button>
+            ${thinkOpen ? `<div class="think-content">${esc(thinkText)}</div>` : ''}
+          </div>
+        ` : ''}
+        <div class="turn-text">${esc(respText)}</div>
+        ${turnPairs.length ? turnPairs.map((pair, pi) => `
+          <div class="pref-pair-view">
+            <div class="pref-side rejected">
+              <div class="pref-side-label">
+                <span>Rejected（坏回答 · 纠错点 ${turnPairs.length > 1 ? '#' + (pi + 1) : ''}）</span>
+              </div>
+              ${pair.rejected_reasoning ? `<div class="pref-side-think">Reasoning：${esc(pair.rejected_reasoning)}</div>` : ''}
+              <div class="pref-side-body">${esc(pair.rejected_response || '（空）')}</div>
+            </div>
+            <div class="pref-side chosen">
+              <div class="pref-side-label">
+                <span>Chosen（好回答 · 精修版）</span>
+                ${pair.chosen_response === pair.rejected_response ? '<span style="color:var(--warn);">尚未修改</span>' : ''}
+              </div>
+              ${pair.chosen_reasoning ? `<div class="pref-side-think">Reasoning：${esc(pair.chosen_reasoning)}</div>` : ''}
+              <div class="pref-side-body">${esc(pair.chosen_response || '（待填写）')}</div>
+            </div>
+          </div>
+        `).join('') : ''}
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <article class="entry" id="card_${item.id}">
+      <div class="entry-head" onclick="toggleCard('${item.id}')">
+        <div class="entry-meta-top">
+          <div class="entry-meta-left">
+            <span>${formatTimeHM(item.created_at)}</span>
+            <span>·</span>
+            <span>${esc(item.source_meta?.model || 'Manual')}</span>
+            <span>·</span>
+            <span>${turns.length} 轮</span>
+            <span class="status-pill ${st.cls}"><span class="status-dot"></span>${esc(st.label)}</span>
+          </div>
+          <div class="entry-acts">
+            <button class="entry-edit-btn" onclick="event.stopPropagation();openEditor('${item.id}')">edit</button>
+          </div>
+        </div>
+        <div class="entry-title">${esc(item.title || '未命名语料')}</div>
+        <div class="entry-tags">
+          ${tr ? `<span class="badge ${tr.badgeCls}">${esc(tr.shortLabel)}</span>` : '<span class="badge">Training 未标</span>'}
+          ${tg ? `<span class="badge badge-target">${esc(tg.label)}</span>` : ''}
+          ${topicName ? `<span class="badge badge-topic"># ${esc(topicName)}</span>` : ''}
+          ${(item.categories || []).map(cid => `<span class="badge badge-cat">${esc(TAG_MAP[cid]?.label || cid)}</span>`).join('')}
+        </div>
+      </div>
+      <div class="entry-body ${isOpen ? '' : 'collapsed'}">
+        ${turnsHtml}
+      </div>
+    </article>
+  `;
+}
+
+function toggleCard(id) {
+  if (ui.expandedCards.has(id)) ui.expandedCards.delete(id);
+  else ui.expandedCards.add(id);
+  renderStage();
+}
+function toggleThink(key) {
+  if (ui.expandedThinks.has(key)) ui.expandedThinks.delete(key);
+  else ui.expandedThinks.add(key);
+  renderStage();
+}
+
+/* ══════════════════════════════════════════════
+   UNIVERSAL IMPRINT EDITOR MODAL
+══════════════════════════════════════════════ */
+function openEditor(itemId, presetTopicId) {
+  editingItemId = itemId;
+  if (itemId) {
+    const found = state.items.find(x => x.id === itemId);
+    editorDraft = JSON.parse(JSON.stringify(found));
+    document.getElementById('editorModalTitle').textContent = '编辑 Imprint 语料';
+    document.getElementById('editorDeleteBtn').classList.remove('hidden');
+  } else {
+    editorDraft = {
+      id: uid('imp'),
+      title: '',
+      source_type: 'manual',
+      source_meta: { session_id: '', model: 'Manual / 社区精选', origin: '手动录入' },
+      topic_id: presetTopicId || null,
+      categories: [],
+      target: '',
+      training_type: '',
+      status: 'draft',
+      created_at: nowIso(),
+      updated_at: nowIso(),
+      turns: [
+        { turn_index: 0, role: 'user', is_trainable: false, raw_reasoning: '', edited_reasoning: '', raw_response: '', edited_response: '' },
+        { turn_index: 1, role: 'assistant', is_trainable: true, raw_reasoning: '', edited_reasoning: '', raw_response: '', edited_response: '' }
+      ],
+      preference_pairs: []
+    };
+    document.getElementById('editorModalTitle').textContent = '手动录入 Imprint 语料';
+    document.getElementById('editorDeleteBtn').classList.add('hidden');
+  }
+  ui.showCptInEditor = editorDraft.target === 'Raw Text';
+  renderEditorBody();
+  document.getElementById('editorBackdrop').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeEditor() {
+  document.getElementById('editorBackdrop').classList.add('hidden');
+  document.body.style.overflow = '';
+  editorDraft = null;
+  editingItemId = null;
+}
+
+function renderEditorBody() {
+  const d = editorDraft;
+  const recentTopics = [...state.topics].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+  const targetList = TARGET_OPTIONS.filter(t => !t.cptOnly || ui.showCptInEditor);
+  const roleErrors = findAlternationErrors(d.turns);
+
+  const turnsHtml = d.turns.map((t, idx) => {
+    const isErr = roleErrors.has(idx);
+    const hasRawResp = t.raw_response && t.raw_response !== t.edited_response;
+    const hasRawReason = t.raw_reasoning && t.raw_reasoning !== t.edited_reasoning;
+    const anchoredPairs = (d.preference_pairs || []).filter(p => p.turn_index === idx);
+
+    return `
+      <div class="ed-turn ${isErr ? 'role-err' : ''}">
+        <div class="ed-turn-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-family:var(--mono);font-size:11px;color:var(--muted);">#${idx + 1}</span>
+            <select class="role-select" onchange="edChangeTurnRole(${idx}, this.value)">
+              <option value="user" ${t.role === 'user' ? 'selected' : ''}>User</option>
+              <option value="assistant" ${t.role === 'assistant' ? 'selected' : ''}>Assistant</option>
+            </select>
+            ${t.role === 'assistant' ? `
+              <label class="switch-inline">
+                <input type="checkbox" ${t.is_trainable ? 'checked' : ''} onchange="edToggleTrainable(${idx}, this.checked)">
+                <span>${t.is_trainable ? '参与训练' : '仅作上下文'}</span>
+              </label>
+            ` : ''}
+            ${isErr ? '<span style="font-family:var(--sans);font-size:11px;color:var(--rejected);">角色连续重复</span>' : ''}
+          </div>
+          <div style="display:flex;gap:5px;align-items:center;">
+            ${d.training_type === 'Preference' && t.role === 'assistant' ? `
+              <button class="btn btn-soft btn-xs" onclick="edAddPrefPair(${idx})">+ 设为纠错点</button>
+            ` : ''}
+            ${d.turns.length > 1 ? `<button class="btn btn-ghost btn-xs" onclick="edRemoveTurn(${idx})">移除</button>` : ''}
+          </div>
+        </div>
+
+        ${t.role === 'assistant' ? `
+          <div class="sub-label">
+            <span>Reasoning（思考文本）<span class="ed-hint">可选</span></span>
+            ${hasRawReason ? `<button class="btn btn-ghost btn-xs" onclick="edRestoreRaw(${idx}, 'reasoning')">还原原文</button>` : ''}
+          </div>
+          <textarea class="field" rows="2" placeholder="模型的思考过程（导出时按开关拼进 <think> 或剥离）" oninput="edUpdateTurnText(${idx}, 'reasoning', this.value)">${esc(t.edited_reasoning || '')}</textarea>
+          ${hasRawReason ? `<div class="raw-preview">原文 Reasoning：${esc(t.raw_reasoning)}</div>` : ''}
+        ` : ''}
+
+        <div class="sub-label">
+          <span>${t.role === 'user' ? 'User 内容' : 'Response（最终回答）'}</span>
+          ${hasRawResp ? `<button class="btn btn-ghost btn-xs" onclick="edRestoreRaw(${idx}, 'response')">还原原文</button>` : ''}
+        </div>
+        <textarea class="field" rows="3" placeholder="${t.role === 'user' ? '输入用户提问或上下文…' : '输入模型正文回复…'}" oninput="edUpdateTurnText(${idx}, 'response', this.value)">${esc(t.edited_response || '')}</textarea>
+        ${hasRawResp ? `<div class="raw-preview">原文 Response：${esc(t.raw_response)}</div>` : ''}
+
+        ${d.training_type === 'Preference' && anchoredPairs.length ? anchoredPairs.map((pair, pIdx) => `
+          <div class="pref-ed-card">
+            <div class="pref-ed-head">
+              <span>Preference 纠错配对（锚定第 #${idx + 1} 轮 · 自动继承前 ${idx} 轮共同上下文）</span>
+              <button class="btn btn-ghost btn-xs" onclick="edRemovePrefPair('${pair.id}')">移除此配对</button>
+            </div>
+            <div class="pref-box-wrap">
+              <div class="pref-box rej">
+                <div class="pref-box-title">
+                  <span>Rejected（原文 / 坏回答）</span>
+                  <span style="font-weight:400;opacity:0.8;">可微调</span>
+                </div>
+                <textarea class="field" rows="2" style="margin-bottom:6px;font-size:13px;" placeholder="Rejected Reasoning（可选）" oninput="edUpdatePair('${pair.id}', 'rejected_reasoning', this.value)">${esc(pair.rejected_reasoning || '')}</textarea>
+                <textarea class="field" rows="3" placeholder="Rejected Response（坏回答原文）" oninput="edUpdatePair('${pair.id}', 'rejected_response', this.value)">${esc(pair.rejected_response || '')}</textarea>
+              </div>
+              <div class="pref-box cho">
+                <div class="pref-box-title">
+                  <span>Chosen（精修 / 好回答）</span>
+                  <span style="font-weight:400;opacity:0.8;">已从原文复制，可直接精修</span>
+                </div>
+                <textarea class="field" rows="2" style="margin-bottom:6px;font-size:13px;" placeholder="Chosen Reasoning（可选）" oninput="edUpdatePair('${pair.id}', 'chosen_reasoning', this.value)">${esc(pair.chosen_reasoning || '')}</textarea>
+                <textarea class="field" rows="3" placeholder="Chosen Response（改写后的好回答）" oninput="edUpdatePair('${pair.id}', 'chosen_response', this.value)">${esc(pair.chosen_response || '')}</textarea>
+              </div>
+            </div>
+          </div>
+        `).join('') : ''}
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('editorBody').innerHTML = `
+    <!-- 顶部元信息 -->
+    <div class="ed-section">
+      <div class="ed-label">
+        <span>顶部元信息</span>
+        <span class="ed-hint">${esc(d.source_meta?.origin || '手动录入')} · ${d.turns.length} 轮</span>
+      </div>
+      <div style="margin-bottom:10px;">
+        <input class="field" value="${esc(d.title)}" placeholder="给这条素材起个便于日后检索的标题…" oninput="editorDraft.title=this.value">
+      </div>
+      <div class="ed-row">
+        <div>
+          <div class="sub-label" style="margin-top:0;">来源模型 / 渠道</div>
+          <input class="field field-sans" value="${esc(d.source_meta?.model || '')}" placeholder="如 Claude Opus 4 / Reddit / 知乎" oninput="editorDraft.source_meta.model=this.value">
+        </div>
+        <div>
+          <div class="sub-label" style="margin-top:0;">
+            <span>Topic（话题）</span>
+            <button class="btn btn-ghost btn-xs" onclick="edInlineNewTopic()">+ 新建话题</button>
+          </div>
+          <select class="field field-sans" onchange="editorDraft.topic_id=this.value||null">
+            <option value="">（留空 · 暂不归类）</option>
+            ${recentTopics.map(t => `<option value="${t.id}" ${d.topic_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div style="margin-top:11px;">
+        <div class="sub-label" style="margin-top:0;">Status（就绪状态）</div>
+        <div class="seg-group">
+          ${STATUS_OPTIONS.map(s => {
+            const actCls = d.status === s.id ? (s.id === 'ready' ? 'active-green' : s.id === 'incomplete' ? 'active-warn' : 'active') : '';
+            return `<button class="seg-btn ${actCls}" onclick="editorDraft.status='${s.id}';renderEditorBody()">${esc(s.label)}</button>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+
+    <!-- 标签选择区 -->
+    <div class="ed-section">
+      <div class="ed-label">
+        <span>Training（训练用途）</span>
+        <span class="ed-hint">随手收藏时可留空，再点一次取消选中</span>
+      </div>
+      <div class="seg-group" style="margin-bottom:13px;">
+        ${TRAINING_OPTIONS.map(t => `
+          <button class="seg-btn ${d.training_type === t.id ? 'active' : ''}" title="${esc(t.desc)}" onclick="edToggleTraining('${t.id}')">
+            ${esc(t.shortLabel)}
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="ed-label">
+        <span>Target（训练对象）</span>
+        <label class="switch-inline" style="font-weight:400;">
+          <input type="checkbox" ${ui.showCptInEditor ? 'checked' : ''} onchange="ui.showCptInEditor=this.checked;renderEditorBody()">
+          <span>显示 CPT（Raw Text）</span>
+        </label>
+      </div>
+      <div class="seg-group" style="margin-bottom:13px;">
+        ${targetList.map(t => `
+          <button class="seg-btn ${d.target === t.id ? 'active' : ''}" title="${esc(t.desc)}" onclick="edToggleTarget('${t.id}')">
+            ${esc(t.en)}（${esc(t.zh)}）
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="ed-label">
+        <span>Category（素材类别 A–H 多选）</span>
+        <span class="ed-hint">已选 ${(d.categories || []).length} 个</span>
+      </div>
+      <div>
+        ${CATEGORY_GROUPS.map(g => `
+          <div class="cat-picker-group">
+            <div class="cat-picker-title">${esc(g.label)}</div>
+            <div class="tag-chip-wrap">
+              ${g.tags.map(t => {
+                const on = (d.categories || []).includes(t.id);
+                return `<button class="tag-chip ${on ? 'selected' : ''}" style="padding:3px 8px;font-size:11.5px;" onclick="edToggleCategory('${esc(t.id)}')">${esc(t.label)}</button>`;
+              }).join('')}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <!-- 多轮内容编辑区 -->
+    <div class="ed-section">
+      <div class="ed-label">
+        <span>多轮对话内容 ${d.training_type === 'Preference' ? '· 点任意 Assistant 轮次可添加纠错配对' : ''}</span>
+        <span class="ed-hint">提交前自动校验 User / Assistant 严格交替</span>
+      </div>
+      ${turnsHtml}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <button class="btn btn-soft" onclick="edAddTurnPair()">+ 添加下一轮（User + Assistant）</button>
+      </div>
+    </div>
+  `;
+
+  const foot = document.getElementById('editorFootStatus');
+  if (roleErrors.size > 0) {
+    foot.style.color = 'var(--rejected)';
+    foot.textContent = '存在连续同角色轮次，请调整后再保存';
+  } else {
+    foot.style.color = 'var(--dim)';
+    foot.textContent = d.training_type === 'Preference'
+      ? `已添加 ${(d.preference_pairs || []).length} 个纠错配对`
+      : '收藏阶段允许 Topic / Target / Training 留空';
+  }
+}
+
+function findAlternationErrors(turns) {
+  const errs = new Set();
+  for (let i = 1; i < turns.length; i++) {
+    if (turns[i].role === turns[i - 1].role) {
+      errs.add(i - 1);
+      errs.add(i);
+    }
+  }
+  return errs;
+}
+
+function edToggleTraining(id) {
+  editorDraft.training_type = editorDraft.training_type === id ? '' : id;
+  if (editorDraft.training_type === 'Preference' && (!editorDraft.preference_pairs || editorDraft.preference_pairs.length === 0)) {
+    // Convenience: auto-anchor the last assistant turn if it has content
+    for (let i = editorDraft.turns.length - 1; i >= 0; i--) {
+      if (editorDraft.turns[i].role === 'assistant') {
+        edAddPrefPair(i);
+        return;
+      }
+    }
+  }
+  renderEditorBody();
+}
+
+function edToggleTarget(id) {
+  editorDraft.target = editorDraft.target === id ? '' : id;
+  renderEditorBody();
+}
+
+function edToggleCategory(id) {
+  const arr = editorDraft.categories || (editorDraft.categories = []);
+  const idx = arr.indexOf(id);
+  if (idx >= 0) arr.splice(idx, 1);
+  else arr.push(id);
+  renderEditorBody();
+}
+
+function edChangeTurnRole(idx, role) {
+  editorDraft.turns[idx].role = role;
+  if (role === 'user') editorDraft.turns[idx].is_trainable = false;
+  renderEditorBody();
+}
+function edToggleTrainable(idx, checked) {
+  editorDraft.turns[idx].is_trainable = checked;
+  renderEditorBody();
+}
+function edUpdateTurnText(idx, field, val) {
+  if (field === 'reasoning') editorDraft.turns[idx].edited_reasoning = val;
+  else editorDraft.turns[idx].edited_response = val;
+}
+function edRestoreRaw(idx, field) {
+  if (field === 'reasoning') editorDraft.turns[idx].edited_reasoning = editorDraft.turns[idx].raw_reasoning;
+  else editorDraft.turns[idx].edited_response = editorDraft.turns[idx].raw_response;
+  renderEditorBody();
+}
+function edAddTurnPair() {
+  const base = editorDraft.turns.length;
+  editorDraft.turns.push(
+    { turn_index: base, role: 'user', is_trainable: false, raw_reasoning: '', edited_reasoning: '', raw_response: '', edited_response: '' },
+    { turn_index: base + 1, role: 'assistant', is_trainable: true, raw_reasoning: '', edited_reasoning: '', raw_response: '', edited_response: '' }
+  );
+  renderEditorBody();
+}
+function edRemoveTurn(idx) {
+  editorDraft.turns.splice(idx, 1);
+  editorDraft.turns.forEach((t, i) => t.turn_index = i);
+  editorDraft.preference_pairs = (editorDraft.preference_pairs || [])
+    .filter(p => p.turn_index !== idx)
+    .map(p => ({ ...p, turn_index: p.turn_index > idx ? p.turn_index - 1 : p.turn_index }));
+  renderEditorBody();
+}
+function edAddPrefPair(turnIdx) {
+  const t = editorDraft.turns[turnIdx];
+  const baseReason = t.edited_reasoning || t.raw_reasoning || '';
+  const baseResp = t.edited_response || t.raw_response || '';
+  editorDraft.preference_pairs = editorDraft.preference_pairs || [];
+  editorDraft.preference_pairs.push({
+    id: uid('pp'),
+    turn_index: turnIdx,
+    rejected_reasoning: baseReason,
+    rejected_response: baseResp,
+    chosen_reasoning: baseReason,
+    chosen_response: baseResp
+  });
+  renderEditorBody();
+}
+function edRemovePrefPair(pid) {
+  editorDraft.preference_pairs = (editorDraft.preference_pairs || []).filter(p => p.id !== pid);
+  renderEditorBody();
+}
+function edUpdatePair(pid, key, val) {
+  const pair = (editorDraft.preference_pairs || []).find(p => p.id === pid);
+  if (pair) pair[key] = val;
+}
+function edInlineNewTopic() {
+  const name = prompt('输入新话题名称：');
+  if (!name || !name.trim()) return;
+  const nt = { id: uid('t'), name: name.trim(), desc: '', updated_at: nowIso() };
+  state.topics.unshift(nt);
+  editorDraft.topic_id = nt.id;
+  persistState();
+  renderEditorBody();
+  showToast(`已新建话题「${nt.name}」`);
+}
+
+function saveEditor() {
+  const d = editorDraft;
+  const errs = findAlternationErrors(d.turns);
+  if (errs.size > 0) {
+    showToast('存在连续同角色轮次，请先修正');
+    renderEditorBody();
+    return;
+  }
+  if (!d.title.trim()) {
+    const firstUser = d.turns.find(t => t.role === 'user')?.edited_response || d.turns[0]?.edited_response || '';
+    d.title = firstUser.trim().slice(0, 34) || '未命名语料';
+  }
+  d.turns.forEach((t, i) => {
+    t.turn_index = i;
+    if (!editingItemId) {
+      t.raw_reasoning = t.edited_reasoning;
+      t.raw_response = t.edited_response;
+    }
+  });
+  // Auto-mark Preference with unfinished pairs as incomplete if user didn't finish editing
+  if (d.training_type === 'Preference') {
+    const unfinished = (d.preference_pairs || []).some(p =>
+      !p.chosen_response.trim() || (p.chosen_response.trim() === p.rejected_response.trim() && (p.chosen_reasoning || '').trim() === (p.rejected_reasoning || '').trim())
+    );
+    if (unfinished && d.status === 'ready') {
+      d.status = 'incomplete';
+      showToast('检测到 Preference 纠错项未改完，已自动标为 Incomplete（待完善）');
+    }
+  }
+  d.updated_at = nowIso();
+  if (d.topic_id) {
+    const topic = state.topics.find(t => t.id === d.topic_id);
+    if (topic) topic.updated_at = d.updated_at;
+  }
+
+  if (editingItemId) {
+    const idx = state.items.findIndex(x => x.id === editingItemId);
+    if (idx >= 0) state.items[idx] = d;
+  } else {
+    state.items.unshift(d);
+    ui.expandedCards.add(d.id);
+  }
+  persistState();
+  closeEditor();
+  renderAll();
+  showToast('语料已保存');
+}
+
+function deleteCurrentItem() {
+  if (!editingItemId) return;
+  if (!confirm('确定删除这条 Imprint 语料吗？')) return;
+  state.items = state.items.filter(x => x.id !== editingItemId);
+  persistState();
+  closeEditor();
+  renderAll();
+  showToast('已删除语料');
+}
+
+/* ══════════════════════════════════════════════
+   TOPIC MODAL
+══════════════════════════════════════════════ */
+function openTopicModal(tid) {
+  editingTopicId = tid;
+  const t = tid ? state.topics.find(x => x.id === tid) : null;
+  document.getElementById('topicModalTitle').textContent = t ? '编辑话题' : '新建话题';
+  document.getElementById('topicNameInput').value = t ? t.name : '';
+  document.getElementById('topicDescInput').value = t ? (t.desc || '') : '';
+  document.getElementById('topicBackdrop').classList.remove('hidden');
+}
+function closeTopicModal() {
+  document.getElementById('topicBackdrop').classList.add('hidden');
+  editingTopicId = null;
+}
+function saveTopicModal() {
+  const name = document.getElementById('topicNameInput').value.trim();
+  const desc = document.getElementById('topicDescInput').value.trim();
+  if (!name) { showToast('请输入话题名称'); return; }
+  if (editingTopicId) {
+    const t = state.topics.find(x => x.id === editingTopicId);
+    if (t) { t.name = name; t.desc = desc; t.updated_at = nowIso(); }
+  } else {
+    state.topics.unshift({ id: uid('t'), name, desc, updated_at: nowIso() });
+  }
+  persistState();
+  closeTopicModal();
+  renderAll();
+  showToast('话题已保存');
+}
+
+/* ══════════════════════════════════════════════
+   EXPORT CONSOLE + VALIDATOR + LLAMA-FACTORY SLICER
+══════════════════════════════════════════════ */
+function openExportModal() {
+  lastExportResult = null;
+  renderExportBody();
+  document.getElementById('exportBackdrop').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+function closeExportModal() {
+  document.getElementById('exportBackdrop').classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+function formatAssistantOutput(reasoning, response, includeThinking) {
+  const r = (reasoning || '').trim();
+  const body = (response || '').trim();
+  if (includeThinking && r) return `<think>\n${r}\n</think>\n${body}`;
+  return body;
+}
+
+function buildExportBundle() {
+  const { mode, includeThinking, promptId } = exportConfig;
+  const promptObj = state.system_prompts.find(p => p.id === promptId) || state.system_prompts[0];
+  const systemText = promptObj ? promptObj.content : '';
+  const candidates = state.items.filter(x => x.status === 'ready' && x.training_type === mode);
+  const errors = [];
+  const samples = [];
+
+  candidates.forEach(item => {
+    const turns = item.turns || [];
+    if (turns.length === 0) {
+      errors.push({ itemId: item.id, title: item.title, reason: '没有任何对话轮次' });
+      return;
+    }
+    if (findAlternationErrors(turns).size > 0) {
+      errors.push({ itemId: item.id, title: item.title, reason: '存在连续相同角色轮次' });
+      return;
+    }
+    const emptyTurn = turns.find(t => !(t.edited_response || '').trim());
+    if (emptyTurn) {
+      errors.push({ itemId: item.id, title: item.title, reason: `第 #${emptyTurn.turn_index + 1} 轮正文为空` });
+      return;
+    }
+
+    if (mode === 'SFT') {
+      const trainableIndices = turns
+        .map((t, i) => (t.role === 'assistant' && t.is_trainable ? i : -1))
+        .filter(i => i >= 0);
+      if (trainableIndices.length === 0) {
+        errors.push({ itemId: item.id, title: item.title, reason: 'SFT 条目未勾选任何“参与训练”的 Assistant 轮次' });
+        return;
+      }
+      if (includeThinking) {
+        const missingThink = trainableIndices.find(i => !(turns[i].edited_reasoning || '').trim());
+        if (missingThink !== undefined) {
+          errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但第 #${missingThink + 1} 轮缺失 Reasoning（思考文本）` });
+          return;
+        }
+      }
+      // SFT Multi-turn Slicer for LLaMA-Factory mask_history
+      trainableIndices.forEach(endIdx => {
+        const conv = turns.slice(0, endIdx + 1).map(t => ({
+          from: t.role === 'user' ? 'human' : 'gpt',
+          value: t.role === 'assistant'
+            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking)
+            : t.edited_response.trim()
+        }));
+        samples.push({ system: systemText, conversations: conv });
+      });
+    } else if (mode === 'Preference') {
+      const pairs = item.preference_pairs || [];
+      if (pairs.length === 0) {
+        errors.push({ itemId: item.id, title: item.title, reason: 'Preference 条目未添加任何纠错配对' });
+        return;
+      }
+      pairs.forEach((p, pi) => {
+        const rejBody = (p.rejected_response || '').trim();
+        const choBody = (p.chosen_response || '').trim();
+        const rejThink = (p.rejected_reasoning || '').trim();
+        const choThink = (p.chosen_reasoning || '').trim();
+        if (!rejBody || !choBody) {
+          errors.push({ itemId: item.id, title: item.title, reason: `配对 #${pi + 1} 存在空回答` });
+          return;
+        }
+        if (includeThinking && (!rejThink || !choThink)) {
+          errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但配对 #${pi + 1} 缺失思考文本` });
+          return;
+        }
+        const rejFull = formatAssistantOutput(rejThink, rejBody, includeThinking);
+        const choFull = formatAssistantOutput(choThink, choBody, includeThinking);
+        if (rejFull === choFull) {
+          errors.push({ itemId: item.id, title: item.title, reason: `配对 #${pi + 1} 的 Chosen 与 Rejected 完全相同` });
+          return;
+        }
+        const history = turns.slice(0, p.turn_index).map(t => ({
+          from: t.role === 'user' ? 'human' : 'gpt',
+          value: t.role === 'assistant'
+            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking)
+            : t.edited_response.trim()
+        }));
+        samples.push({
+          system: systemText,
+          conversations: history,
+          chosen: { from: 'gpt', value: choFull },
+          rejected: { from: 'gpt', value: rejFull }
+        });
+      });
+    }
+  });
+
+  return { candidatesCount: candidates.length, errors, samples };
+}
+
+function renderExportBody() {
+  const curPrompt = state.system_prompts.find(p => p.id === exportConfig.promptId) || state.system_prompts[0];
+
+  let resultHtml = '';
+  if (lastExportResult) {
+    const { candidatesCount, errors, samples } = lastExportResult;
+    if (errors.length > 0) {
+      resultHtml = `
+        <div class="alert-box alert-err">
+          <strong>导出前自检拦截到 ${errors.length} 处异常（共扫描 ${candidatesCount} 条 Ready 语料）：</strong>
+          ${errors.map(e => `
+            <div class="err-link" onclick="jumpFixItem('${e.itemId}')">
+              <span><strong>${esc(e.title)}</strong> — ${esc(e.reason)}</span>
+              <span style="font-family:var(--mono);font-size:11px;white-space:nowrap;">定位修改 →</span>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    } else if (samples.length === 0) {
+      resultHtml = `<div class="alert-box alert-err">没有符合条件的 Ready（就绪）语料可供导出。</div>`;
+    } else {
+      const preview = JSON.stringify(samples.slice(0, 2), null, 2);
+      resultHtml = `
+        <div class="alert-box alert-ok" style="margin-bottom:10px;">
+          自检通过：${candidatesCount} 条 Ready 语料已切片生成 <strong>${samples.length} 条</strong> LLaMA-Factory 标准样本（${exportConfig.mode === 'SFT' ? 'ShareGPT 多轮切片 · 配合 mask_history' : 'DPO / ORPO 偏好配对'}）。
+        </div>
+        <div class="ed-label"><span>样本预览（前 2 条）</span></div>
+        <pre class="json-preview">${esc(preview)}</pre>
+      `;
+    }
+  }
+
+  document.getElementById('exportBody').innerHTML = `
+    <div class="ed-section">
+      <div class="ed-label">导出用途与格式</div>
+      <div class="seg-group" style="margin-bottom:12px;">
+        <button class="seg-btn ${exportConfig.mode === 'SFT' ? 'active' : ''}" onclick="exportConfig.mode='SFT';lastExportResult=null;renderExportBody()">
+          SFT（监督微调 · ShareGPT 多轮切片）
+        </button>
+        <button class="seg-btn ${exportConfig.mode === 'Preference' ? 'active' : ''}" onclick="exportConfig.mode='Preference';lastExportResult=null;renderExportBody()">
+          Preference（偏好训练 · DPO / ORPO）
+        </button>
+      </div>
+      <label class="switch-inline">
+        <input type="checkbox" ${exportConfig.includeThinking ? 'checked' : ''} onchange="exportConfig.includeThinking=this.checked;lastExportResult=null;renderExportBody()">
+        <span>包含 Reasoning（思考文本），导出时自动包裹 <code>&lt;think&gt;...&lt;/think&gt;</code>（关闭则剥离思考链）</span>
+      </label>
+    </div>
+
+    <div class="ed-section">
+      <div class="ed-label">
+        <span>System Prompt 模板（导出时动态拼装，不写死在单条语料）</span>
+      </div>
+      <div class="seg-group" style="margin-bottom:10px;">
+        ${state.system_prompts.map(sp => `
+          <button class="seg-btn ${exportConfig.promptId === sp.id ? 'active' : ''}" onclick="exportConfig.promptId='${sp.id}';lastExportResult=null;renderExportBody()">
+            ${esc(sp.name)}
+          </button>
+        `).join('')}
+      </div>
+      <div class="sub-label" style="margin-top:0;">${esc(curPrompt.desc || '')}</div>
+      <textarea class="field" rows="3" oninput="updateSystemPrompt('${curPrompt.id}', this.value)">${esc(curPrompt.content)}</textarea>
+    </div>
+
+    ${resultHtml}
+  `;
+}
+
+function updateSystemPrompt(id, val) {
+  const sp = state.system_prompts.find(x => x.id === id);
+  if (sp) { sp.content = val; persistState(); }
+}
+
+function runExportPreview() {
+  lastExportResult = buildExportBundle();
+  renderExportBody();
+}
+
+function downloadExportJson() {
+  const res = buildExportBundle();
+  lastExportResult = res;
+  renderExportBody();
+  if (res.errors.length > 0 || res.samples.length === 0) {
+    showToast('请先处理自检拦下的异常条目');
+    return;
+  }
+  const blob = new Blob([JSON.stringify(res.samples, null, 2)], { type: 'application/json;charset=utf-8' });
+  const a = document.createElement('a');
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.href = URL.createObjectURL(blob);
+  a.download = `imprint_${exportConfig.mode.toLowerCase()}_${stamp}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast(`已导出 ${res.samples.length} 条样本`);
+}
+
+function jumpFixItem(itemId) {
+  closeExportModal();
+  openEditor(itemId);
+}
+
+function resetDemoData() {
+  if (!confirm('恢复为内置的 6 条示例语料？当前本地临时修改会被覆盖。')) return;
+  state = createSeedState();
+  persistState();
+  resetFilters();
+  showToast('已恢复示例语料');
+}
+
+/* ══════════════════════════════════════════════
+   BOOT
+══════════════════════════════════════════════ */
+function renderAll() {
+  renderRatio();
+  renderControls();
+  renderStage();
+}
+
+initTheme();
+renderAll();
+</script>
+</body>
+</html>
