@@ -1458,7 +1458,7 @@ textarea.imp-field { resize:vertical; min-height:68px; }
         <span class="imp-select-count" id="impSelectCount">请选择消息</span>
       </div>
       <div class="imp-select-bar-right">
-        <a class="imp-bar-link" href="/imprint.html" target="_blank" title="打开 Imprint 全局语料库">语料库 ↗</a>
+        <a class="imp-bar-link" href="https://erikssheep.uk/imprint.html" target="_blank" title="打开 Imprint 全局语料库">语料库 ↗</a>
         <button type="button" class="imp-bar-btn imp-bar-btn-primary" id="impConfirmBtn" disabled onclick="confirmImprintSelection()">确定</button>
       </div>
     </div>
@@ -4723,12 +4723,49 @@ connectWS();
     return errs;
   }
 
+  function impApiBase() {
+    if (typeof MCP_API === 'string' && MCP_API) return MCP_API;
+    return location.protocol === 'file:' ? '' : location.origin;
+  }
+
+  function impApiHeaders() {
+    if (typeof mcpHeaders === 'function') return mcpHeaders();
+    return { 'Content-Type': 'application/json', 'x-secret': localStorage.getItem('gmp_pw') || '' };
+  }
+
+  async function impApiFetch(path, options = {}) {
+    const base = impApiBase();
+    if (!base) throw new Error('NO_API');
+    const res = await fetch(base + path, {
+      ...options,
+      headers: { ...impApiHeaders(), ...(options.headers || {}) }
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try { const d = await res.json(); msg = d.detail || msg; } catch (e) {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  let impTopicsCache = null;
+
+  async function syncImpTopics() {
+    try {
+      const data = await impApiFetch('/api/imprint/topics');
+      impTopicsCache = data.topics || [];
+      if (impDraft) renderImpDrawer();
+    } catch (e) {
+      if (!impTopicsCache) impTopicsCache = loadImpArchive().topics || [];
+    }
+  }
+
   function renderImpDrawer() {
     const body = document.getElementById('impDrawerBody');
     if (!body || !impDraft) return;
     const d = impDraft;
-    const archive = loadImpArchive();
-    const recentTopics = [...archive.topics].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+    const topicSrc = Array.isArray(impTopicsCache) ? impTopicsCache : (loadImpArchive().topics || []);
+    const recentTopics = [...topicSrc].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
     const targetList = IMP_TARGETS.filter(t => !t.cptOnly || impShowCpt);
     const roleErrors = findAltErrors(d.turns);
 
@@ -4973,6 +5010,7 @@ connectWS();
     };
     impShowCpt = false;
     renderImpDrawer();
+    syncImpTopics();
     document.getElementById('impDrawerBackdrop').classList.add('open');
     document.getElementById('impDrawer').classList.add('open');
   };
@@ -4990,8 +5028,9 @@ connectWS();
     if (btn) btn.textContent = impWide ? '半屏' : '展开';
   };
 
-  window.saveImprintDrawer = function () {
-    if (!impDraft) return;
+  let impSaving = false;
+  window.saveImprintDrawer = async function () {
+    if (!impDraft || impSaving) return;
     const errs = findAltErrors(impDraft.turns);
     if (errs.size > 0) {
       impToast('存在连续同角色轮次，请先修正');
@@ -5013,17 +5052,30 @@ connectWS();
     }
     impDraft.updated_at = impNowIso();
 
-    const archive = loadImpArchive();
-    if (impDraft.topic_id) {
-      const topic = archive.topics.find(t => t.id === impDraft.topic_id);
-      if (topic) topic.updated_at = impDraft.updated_at;
+    impSaving = true;
+    try {
+      await impApiFetch('/api/imprint/items', {
+        method: 'POST',
+        body: JSON.stringify(impDraft)
+      });
+      closeImprintDrawer();
+      exitImprintSelectMode();
+      impToast('已保存到 Imprint 数据库');
+    } catch (e) {
+      // Fallback to localStorage only if offline/no-api; report real HTTP/auth errors clearly
+      if (e.message === 'NO_API') {
+        const archive = loadImpArchive();
+        archive.items.unshift(impDraft);
+        saveImpArchive(archive);
+        closeImprintDrawer();
+        exitImprintSelectMode();
+        impToast('已保存到本地预览缓存');
+      } else {
+        impToast('保存失败：' + e.message);
+      }
+    } finally {
+      impSaving = false;
     }
-    archive.items.unshift(impDraft);
-    saveImpArchive(archive);
-
-    closeImprintDrawer();
-    exitImprintSelectMode();
-    impToast('已保存到 Imprint 语料库');
   };
 
   window._imp = {
@@ -5124,16 +5176,32 @@ connectWS();
       const p = (impDraft.preference_pairs || []).find(x => x.id === pid);
       if (p) p[key] = val;
     },
-    newTopic() {
+    async newTopic() {
       const name = prompt('输入新话题名称：');
       if (!name || !name.trim()) return;
-      const archive = loadImpArchive();
-      const nt = { id: impUid('t'), name: name.trim(), desc: '', updated_at: impNowIso() };
-      archive.topics.unshift(nt);
-      saveImpArchive(archive);
-      impDraft.topic_id = nt.id;
-      renderImpDrawer();
-      impToast(`已新建话题「${nt.name}」`);
+      try {
+        const res = await impApiFetch('/api/imprint/topics', {
+          method: 'POST',
+          body: JSON.stringify({ name: name.trim(), desc: '' })
+        });
+        impTopicsCache = res.topics || impTopicsCache || [];
+        impDraft.topic_id = res.topic.id;
+        renderImpDrawer();
+        impToast(`已新建话题「${res.topic.name}」`);
+      } catch (e) {
+        if (e.message === 'NO_API') {
+          const archive = loadImpArchive();
+          const nt = { id: impUid('t'), name: name.trim(), desc: '', updated_at: impNowIso() };
+          archive.topics.unshift(nt);
+          saveImpArchive(archive);
+          impTopicsCache = archive.topics;
+          impDraft.topic_id = nt.id;
+          renderImpDrawer();
+          impToast(`已新建话题「${nt.name}」`);
+        } else {
+          impToast('新建话题失败：' + e.message);
+        }
+      }
     }
   };
 

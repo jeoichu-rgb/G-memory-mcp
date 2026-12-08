@@ -224,6 +224,29 @@ button, input, textarea, select { font: inherit; color: inherit; }
 }
 .bar-row { margin-bottom: 8px; }
 .bar-row:last-child { margin-bottom: 0; }
+.bar-row.clickable {
+  padding: 5px 7px; margin: 0 -7px 4px; border-radius: var(--r-sm);
+  cursor: pointer; transition: background 0.12s;
+}
+.bar-row.clickable:hover { background: var(--bg-elev); }
+.bar-row.clickable:hover .bar-label { color: var(--accent); }
+.drill-nav {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.drill-tab {
+  padding: 2px 7px; border-radius: var(--r-sm);
+  border: 1px solid var(--border); background: var(--bg-elev);
+  font-family: var(--mono); font-size: 10.5px; color: var(--dim);
+  cursor: pointer; transition: all 0.12s;
+}
+.drill-tab:hover { border-color: var(--accent-border); color: var(--accent); }
+.drill-tab.active {
+  background: var(--accent); border-color: var(--accent); color: #FFFDF9; font-weight: 500;
+}
+.drill-link {
+  color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+}
 .bar-head {
   display: flex; justify-content: space-between; align-items: baseline;
   font-size: 12px; margin-bottom: 4px; gap: 8px;
@@ -850,12 +873,32 @@ textarea.field { resize: vertical; line-height: 1.72; min-height: 76px; }
   <section id="stage"></section>
 
   <footer class="footer-note">
-    <span>Imprint · Local Preview Archive (localStorage)</span>
-    <div style="display:flex;gap:10px;align-items:center;">
-      <button class="btn btn-ghost btn-xs" onclick="resetDemoData()">恢复示例语料</button>
+    <span id="storageBadge">Imprint · Connecting…</span>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button class="btn btn-ghost btn-xs" id="syncBtn" onclick="reloadFromBackend()">同步刷新</button>
+      <button class="btn btn-ghost btn-xs hidden" id="demoResetBtn" onclick="resetDemoData()">恢复示例语料</button>
     </div>
   </footer>
 </main>
+
+<!-- ── Password Unlock Modal (only shown on 401/403) ── -->
+<div class="backdrop hidden" id="authBackdrop">
+  <div class="modal" style="max-width:400px;" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div class="modal-title">输入访问口令</div>
+    </div>
+    <div class="modal-body">
+      <p style="font-family:var(--sans);font-size:12.5px;color:var(--dim);">
+        当前浏览器尚未保存 <code>gmp_pw</code> 访问口令，输入后将与首页、聊天页共享登录态。
+      </p>
+      <input class="field field-sans" id="authPwInput" type="password" placeholder="输入密码…" onkeydown="if(event.key==='Enter')submitAuthPw()">
+    </div>
+    <div class="modal-foot">
+      <span></span>
+      <button class="btn btn-primary" onclick="submitAuthPw()">确认进入</button>
+    </div>
+  </div>
+</div>
 
 <!-- ── Universal Imprint Editor Modal ── -->
 <div class="backdrop hidden" id="editorBackdrop" onclick="if(event.target===this) closeEditor()">
@@ -1056,6 +1099,33 @@ const STATUS_MAP = Object.fromEntries(STATUS_OPTIONS.map(x => [x.id, x]));
    STORAGE & SEED DATA
 ══════════════════════════════════════════════ */
 const STORE_KEY = 'imprint_archive_v1';
+const API_BASE = location.protocol === 'file:' ? '' : location.origin;
+let backendMode = 'api'; // 'api' | 'local'
+let backendStoragePath = '';
+
+function getSecret() {
+  return localStorage.getItem('gmp_pw') || '';
+}
+function apiHeaders() {
+  return { 'Content-Type': 'application/json', 'x-secret': getSecret() };
+}
+async function apiFetch(path, options = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: { ...apiHeaders(), ...(options.headers || {}) }
+  });
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error('AUTH_REQUIRED');
+    err.code = 'AUTH_REQUIRED';
+    throw err;
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { const d = await res.json(); msg = d.detail || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
 
 function createSeedState() {
   return {
@@ -1333,7 +1403,7 @@ function persistState() {
   localStorage.setItem(STORE_KEY, JSON.stringify(state));
 }
 
-let state = loadState();
+let state = { topics: [], system_prompts: [], items: [] };
 
 /* ══════════════════════════════════════════════
    UI STATE
@@ -1341,16 +1411,17 @@ let state = loadState();
 const ui = {
   view: 'date',            // date | topic | tag
   ratioOpen: false,
+  ratioDrillGroup: null,   // null = A-H overview | 'A'..'H' = inner sub-tags
   calOpen: false,
-  calYear: 2026,
-  calMonth: 11,            // 0-indexed (11 = Dec)
+  calYear: new Date().getFullYear(),
+  calMonth: new Date().getMonth(),
   selectedDate: null,      // 'YYYY-MM-DD' or null
   selectedTopicId: null,   // topic id | '__none__' | null
   selectedTags: [],        // array of category ids
   filterTraining: 'all',   // all | SFT | Preference | Evaluation | Reference | __empty__
   filterStatus: 'all',     // all | ready | incomplete | draft
   search: '',
-  expandedCards: new Set(['imp_101', 'imp_102']),
+  expandedCards: new Set(),
   expandedThinks: new Set(),
   showCptInEditor: false
 };
@@ -1471,7 +1542,7 @@ function toggleTheme() {
 }
 
 /* ══════════════════════════════════════════════
-   RENDER: RATIO DASHBOARD
+   RENDER: RATIO DASHBOARD (A-H OVERVIEW + DRILLDOWN)
 ══════════════════════════════════════════════ */
 function renderRatio() {
   const ready = state.items.filter(x => x.status === 'ready');
@@ -1484,15 +1555,30 @@ function renderRatio() {
   const refReady = ready.filter(x => x.training_type === 'Reference');
   const prefPairTotal = prefReady.reduce((acc, it) => acc + (it.preference_pairs?.length || 0), 0);
 
-  // G Interaction counts among ready items
-  const gGroup = CATEGORY_GROUPS.find(g => g.code === 'G');
-  const gCounts = gGroup.tags.map(t => ({
-    tag: t,
-    count: ready.filter(it => (it.categories || []).includes(t.id)).length
-  }));
-  const gTotalTagged = gCounts.reduce((s, x) => s + x.count, 0);
-  const intelCount = gCounts.find(x => x.tag.id === 'G:Intellectual')?.count || 0;
-  const intelPct = gTotalTagged > 0 ? Math.round((intelCount / gTotalTagged) * 100) : 0;
+  // Compute A-H totals & inner sub-tag breakdown across Ready items
+  const tagCounts = {};
+  const groupStats = CATEGORY_GROUPS.map(g => {
+    let mentions = 0;
+    let itemCount = 0;
+    ready.forEach(it => {
+      const cats = it.categories || [];
+      let hit = false;
+      cats.forEach(cid => {
+        if (cid.startsWith(g.code + ':')) {
+          mentions++;
+          tagCounts[cid] = (tagCounts[cid] || 0) + 1;
+          hit = true;
+        }
+      });
+      if (hit) itemCount++;
+    });
+    return { group: g, mentions, itemCount };
+  });
+
+  const totalMentions = groupStats.reduce((s, x) => s + x.mentions, 0);
+  const gStat = groupStats.find(x => x.group.code === 'G');
+  const intelCount = tagCounts['G:Intellectual'] || 0;
+  const intelPct = gStat && gStat.mentions > 0 ? Math.round((intelCount / gStat.mentions) * 100) : 0;
 
   // Top summary strip
   document.getElementById('brandCount').textContent = `${state.items.length} 条语料`;
@@ -1515,10 +1601,63 @@ function renderRatio() {
   const sftGoalPct = Math.min(100, Math.round((sftReady.length / 300) * 100));
   const prefGoalPct = Math.min(100, Math.round((prefPairTotal / 150) * 100));
 
-  const aToHCounts = CATEGORY_GROUPS.map(g => {
-    const c = ready.filter(it => (it.categories || []).some(cid => cid.startsWith(g.code + ':'))).length;
-    return `<span class="a-h-chip">${g.code}. ${g.zh} <b>${c}</b></span>`;
-  }).join('');
+  // Right panel: either A-H overview or drilled-down sub-tags for selected group
+  const drillCode = ui.ratioDrillGroup;
+  const drillNavHtml = `
+    <div class="drill-nav">
+      <button class="drill-tab ${!drillCode ? 'active' : ''}" onclick="setRatioDrill(null)">A–H 总览</button>
+      ${CATEGORY_GROUPS.map(g => `
+        <button class="drill-tab ${drillCode === g.code ? 'active' : ''}" onclick="setRatioDrill('${g.code}')">${g.code}</button>
+      `).join('')}
+    </div>
+  `;
+
+  let rightPanelHtml = '';
+  if (!drillCode) {
+    rightPanelHtml = `
+      <div class="ratio-section-title">
+        <span>Category（A–H）总占比 · 点击下钻二级标签</span>
+        <span style="font-family:var(--mono);font-size:10.5px;">${totalMentions} 次标注</span>
+      </div>
+      ${drillNavHtml}
+      ${groupStats.map(({ group, mentions, itemCount }) => {
+        const pct = totalMentions ? Math.round((mentions / totalMentions) * 100) : 0;
+        const fillCls = group.code === 'G' ? 'green' : (pct > 35 ? 'warn' : '');
+        return `
+          <div class="bar-row clickable" onclick="setRatioDrill('${group.code}')" title="点击查看 ${esc(group.label)} 内部二级标签占比">
+            <div class="bar-head">
+              <span class="bar-label">${esc(group.label)}</span>
+              <span class="bar-val">${mentions} 次 (${itemCount} 条) · ${pct}% ›</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
+          </div>`;
+      }).join('')}
+    `;
+  } else {
+    const activeStat = groupStats.find(x => x.group.code === drillCode);
+    const activeGroup = activeStat.group;
+    const gm = activeStat.mentions;
+    rightPanelHtml = `
+      <div class="ratio-section-title">
+        <span>${esc(activeGroup.label)} · 二级占比</span>
+        <span style="font-family:var(--mono);font-size:10.5px;">${gm} 次标注</span>
+      </div>
+      ${drillNavHtml}
+      ${activeGroup.tags.map(t => {
+        const cnt = tagCounts[t.id] || 0;
+        const pct = gm ? Math.round((cnt / gm) * 100) : 0;
+        const fillCls = t.id === 'G:Intellectual' ? 'green' : (pct > 45 ? 'warn' : '');
+        return `
+          <div class="bar-row clickable" onclick="jumpToTagFilter('${esc(t.id)}')" title="点击筛选带有此标签的语料">
+            <div class="bar-head">
+              <span class="bar-label">${esc(t.label)}</span>
+              <span class="bar-val">${cnt} · ${pct}% ›</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
+          </div>`;
+      }).join('')}
+    `;
+  }
 
   body.innerHTML = `
     <div class="ratio-grid">
@@ -1556,31 +1695,27 @@ function renderRatio() {
           <div class="bar-track"><div class="bar-fill muted" style="width:${ready.length ? Math.round((refReady.length / ready.length) * 100) : 0}%"></div></div>
         </div>
         <div class="g-hint">
-          建议 G. Intellectual（深度讨论）保持在 30%–40%，当前为 <strong>${intelPct}%</strong>；Preference 重点覆盖不自信反问、机械追问与成人语境用词。
+          建议 G. Intellectual（深度讨论）保持在 30%–40%，当前为 <strong>${intelPct}%</strong>（<span class="drill-link" onclick="setRatioDrill('G')">查看 G 类细节</span>）；Preference 重点覆盖不自信反问、机械追问与成人语境用词。
         </div>
       </div>
 
       <div>
-        <div class="ratio-section-title">
-          <span>G. Interaction（情境互动）八类占比</span>
-          <span style="font-family:var(--mono);font-size:10.5px;">${gTotalTagged} 次标注</span>
-        </div>
-        ${gCounts.map(({ tag, count }) => {
-          const pct = gTotalTagged ? Math.round((count / gTotalTagged) * 100) : 0;
-          const fillCls = tag.id === 'G:Intellectual' ? 'green' : (pct > 45 ? 'warn' : '');
-          return `
-            <div class="bar-row">
-              <div class="bar-head">
-                <span class="bar-label">${esc(tag.label)}</span>
-                <span class="bar-val">${count} · ${pct}%</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
-            </div>`;
-        }).join('')}
+        ${rightPanelHtml}
       </div>
     </div>
-    <div class="a-h-mini">${aToHCounts}</div>
   `;
+}
+
+function setRatioDrill(code) {
+  ui.ratioDrillGroup = code;
+  renderRatio();
+}
+
+function jumpToTagFilter(tagId) {
+  ui.view = 'tag';
+  ui.selectedTags = [tagId];
+  renderAll();
+  showToast(`已筛选标签：${TAG_MAP[tagId]?.label || tagId}`);
 }
 
 function toggleRatio() {
@@ -2342,9 +2477,24 @@ function edUpdatePair(pid, key, val) {
   const pair = (editorDraft.preference_pairs || []).find(p => p.id === pid);
   if (pair) pair[key] = val;
 }
-function edInlineNewTopic() {
+async function edInlineNewTopic() {
   const name = prompt('输入新话题名称：');
   if (!name || !name.trim()) return;
+  if (backendMode === 'api') {
+    try {
+      const res = await apiFetch('/api/imprint/topics', {
+        method: 'POST',
+        body: JSON.stringify({ name: name.trim(), desc: '' })
+      });
+      state.topics = res.topics || state.topics;
+      editorDraft.topic_id = res.topic.id;
+      renderEditorBody();
+      showToast(`已新建话题「${res.topic.name}」`);
+    } catch (e) {
+      showToast('新建话题失败：' + e.message);
+    }
+    return;
+  }
   const nt = { id: uid('t'), name: name.trim(), desc: '', updated_at: nowIso() };
   state.topics.unshift(nt);
   editorDraft.topic_id = nt.id;
@@ -2353,7 +2503,7 @@ function edInlineNewTopic() {
   showToast(`已新建话题「${nt.name}」`);
 }
 
-function saveEditor() {
+async function saveEditor() {
   const d = editorDraft;
   const errs = findAlternationErrors(d.turns);
   if (errs.size > 0) {
@@ -2372,22 +2522,48 @@ function saveEditor() {
       t.raw_response = t.edited_response;
     }
   });
-  // Auto-mark Preference with unfinished pairs as incomplete if user didn't finish editing
+  let autoMarkedIncomplete = false;
   if (d.training_type === 'Preference') {
     const unfinished = (d.preference_pairs || []).some(p =>
       !p.chosen_response.trim() || (p.chosen_response.trim() === p.rejected_response.trim() && (p.chosen_reasoning || '').trim() === (p.rejected_reasoning || '').trim())
     );
     if (unfinished && d.status === 'ready') {
       d.status = 'incomplete';
-      showToast('检测到 Preference 纠错项未改完，已自动标为 Incomplete（待完善）');
+      autoMarkedIncomplete = true;
     }
   }
+
+  if (backendMode === 'api') {
+    try {
+      const url = editingItemId ? `/api/imprint/items/${encodeURIComponent(editingItemId)}` : '/api/imprint/items';
+      const method = editingItemId ? 'PUT' : 'POST';
+      const res = await apiFetch(url, { method, body: JSON.stringify(d) });
+      const saved = res.item;
+      if (editingItemId) {
+        const idx = state.items.findIndex(x => x.id === editingItemId);
+        if (idx >= 0) state.items[idx] = saved;
+      } else {
+        state.items.unshift(saved);
+        ui.expandedCards.add(saved.id);
+      }
+      if (saved.topic_id) {
+        const t = state.topics.find(x => x.id === saved.topic_id);
+        if (t) t.updated_at = saved.updated_at;
+      }
+      closeEditor();
+      renderAll();
+      showToast(autoMarkedIncomplete ? 'Preference 尚未改完，已保存为 Incomplete（待完善）' : '语料已保存到数据库');
+    } catch (e) {
+      showToast('保存失败：' + e.message);
+    }
+    return;
+  }
+
   d.updated_at = nowIso();
   if (d.topic_id) {
     const topic = state.topics.find(t => t.id === d.topic_id);
     if (topic) topic.updated_at = d.updated_at;
   }
-
   if (editingItemId) {
     const idx = state.items.findIndex(x => x.id === editingItemId);
     if (idx >= 0) state.items[idx] = d;
@@ -2398,12 +2574,24 @@ function saveEditor() {
   persistState();
   closeEditor();
   renderAll();
-  showToast('语料已保存');
+  showToast(autoMarkedIncomplete ? 'Preference 尚未改完，已标为 Incomplete（待完善）' : '语料已保存');
 }
 
-function deleteCurrentItem() {
+async function deleteCurrentItem() {
   if (!editingItemId) return;
   if (!confirm('确定删除这条 Imprint 语料吗？')) return;
+  if (backendMode === 'api') {
+    try {
+      await apiFetch(`/api/imprint/items/${encodeURIComponent(editingItemId)}`, { method: 'DELETE' });
+      state.items = state.items.filter(x => x.id !== editingItemId);
+      closeEditor();
+      renderAll();
+      showToast('已从数据库删除语料');
+    } catch (e) {
+      showToast('删除失败：' + e.message);
+    }
+    return;
+  }
   state.items = state.items.filter(x => x.id !== editingItemId);
   persistState();
   closeEditor();
@@ -2419,17 +2607,31 @@ function openTopicModal(tid) {
   const t = tid ? state.topics.find(x => x.id === tid) : null;
   document.getElementById('topicModalTitle').textContent = t ? '编辑话题' : '新建话题';
   document.getElementById('topicNameInput').value = t ? t.name : '';
-  document.getElementById('topicDescInput').value = t ? (t.desc || '') : '';
+  document.getElementById('topicDescInput').value = t ? (t.desc || t.description || '') : '';
   document.getElementById('topicBackdrop').classList.remove('hidden');
 }
 function closeTopicModal() {
   document.getElementById('topicBackdrop').classList.add('hidden');
   editingTopicId = null;
 }
-function saveTopicModal() {
+async function saveTopicModal() {
   const name = document.getElementById('topicNameInput').value.trim();
   const desc = document.getElementById('topicDescInput').value.trim();
   if (!name) { showToast('请输入话题名称'); return; }
+  if (backendMode === 'api') {
+    try {
+      const url = editingTopicId ? `/api/imprint/topics/${encodeURIComponent(editingTopicId)}` : '/api/imprint/topics';
+      const method = editingTopicId ? 'PUT' : 'POST';
+      const res = await apiFetch(url, { method, body: JSON.stringify({ name, desc }) });
+      state.topics = res.topics || state.topics;
+      closeTopicModal();
+      renderAll();
+      showToast('话题已保存');
+    } catch (e) {
+      showToast('保存话题失败：' + e.message);
+    }
+    return;
+  }
   if (editingTopicId) {
     const t = state.topics.find(x => x.id === editingTopicId);
     if (t) { t.name = name; t.desc = desc; t.updated_at = nowIso(); }
@@ -2626,21 +2828,59 @@ function renderExportBody() {
   `;
 }
 
+let _promptSaveTimer = null;
 function updateSystemPrompt(id, val) {
   const sp = state.system_prompts.find(x => x.id === id);
-  if (sp) { sp.content = val; persistState(); }
+  if (!sp) return;
+  sp.content = val;
+  if (backendMode === 'api') {
+    clearTimeout(_promptSaveTimer);
+    _promptSaveTimer = setTimeout(async () => {
+      try {
+        await apiFetch(`/api/imprint/prompts/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ content: val })
+        });
+      } catch (e) {
+        showToast('模板保存失败：' + e.message);
+      }
+    }, 450);
+  } else {
+    persistState();
+  }
 }
 
-function runExportPreview() {
+async function runExportPreview() {
+  if (backendMode === 'api') {
+    try {
+      const res = await apiFetch('/api/imprint/export', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: exportConfig.mode,
+          include_thinking: exportConfig.includeThinking,
+          prompt_id: exportConfig.promptId,
+          download: false
+        })
+      });
+      lastExportResult = {
+        candidatesCount: res.candidates_count,
+        errors: (res.errors || []).map(e => ({ itemId: e.item_id, title: e.title, reason: e.reason })),
+        samples: res.samples || []
+      };
+      renderExportBody();
+    } catch (e) {
+      showToast('后端校验失败：' + e.message);
+    }
+    return;
+  }
   lastExportResult = buildExportBundle();
   renderExportBody();
 }
 
-function downloadExportJson() {
-  const res = buildExportBundle();
-  lastExportResult = res;
-  renderExportBody();
-  if (res.errors.length > 0 || res.samples.length === 0) {
+async function downloadExportJson() {
+  await runExportPreview();
+  const res = lastExportResult;
+  if (!res || res.errors.length > 0 || res.samples.length === 0) {
     showToast('请先处理自检拦下的异常条目');
     return;
   }
@@ -2668,7 +2908,7 @@ function resetDemoData() {
 }
 
 /* ══════════════════════════════════════════════
-   BOOT
+   BOOT & BACKEND SYNC
 ══════════════════════════════════════════════ */
 function renderAll() {
   renderRatio();
@@ -2676,8 +2916,57 @@ function renderAll() {
   renderStage();
 }
 
+function submitAuthPw() {
+  const pw = document.getElementById('authPwInput').value.trim();
+  if (!pw) return;
+  localStorage.setItem('gmp_pw', pw);
+  document.getElementById('authBackdrop').classList.add('hidden');
+  reloadFromBackend();
+}
+
+async function reloadFromBackend() {
+  const badge = document.getElementById('storageBadge');
+  const demoBtn = document.getElementById('demoResetBtn');
+  if (!API_BASE) {
+    backendMode = 'local';
+    state = loadState();
+    if (badge) badge.textContent = 'Imprint · Local Preview (localStorage)';
+    if (demoBtn) demoBtn.classList.remove('hidden');
+    renderAll();
+    return;
+  }
+  try {
+    const data = await apiFetch('/api/imprint/bootstrap');
+    backendMode = 'api';
+    backendStoragePath = data.storage || '';
+    state = {
+      items: data.items || [],
+      topics: data.topics || [],
+      system_prompts: data.system_prompts || []
+    };
+    if (state.items.length > 0 && ui.expandedCards.size === 0) {
+      ui.expandedCards.add(state.items[0].id);
+    }
+    if (badge) badge.textContent = `Imprint · SQLite (${backendStoragePath || 'Connected'})`;
+    if (demoBtn) demoBtn.classList.add('hidden');
+    renderAll();
+  } catch (e) {
+    if (e.code === 'AUTH_REQUIRED') {
+      document.getElementById('authBackdrop').classList.remove('hidden');
+      setTimeout(() => document.getElementById('authPwInput')?.focus(), 50);
+      return;
+    }
+    // Fallback gracefully to local preview if backend isn't reachable
+    backendMode = 'local';
+    state = loadState();
+    if (badge) badge.textContent = 'Imprint · Local Fallback (未连到后端)';
+    if (demoBtn) demoBtn.classList.remove('hidden');
+    renderAll();
+  }
+}
+
 initTheme();
-renderAll();
+reloadFromBackend();
 </script>
 </body>
 </html>

@@ -155,6 +155,7 @@ class CheckSecretMiddleware:
             or path == "/stockpulse.html"
             or path == "/trade-journal.html"
             or path == "/positions.html"
+            or path == "/imprint.html"
             or path.startswith("/api/stockpulse/")
             or path == "/music"
             or path.startswith("/api/music/")
@@ -335,6 +336,10 @@ async def serve_positions(request: Request):
             return HTMLResponse(content=f.read())
     except FileNotFoundError:
         return HTMLResponse(content="<h1>positions.html not found</h1>", status_code=500)
+
+# ── Imprint Corpus Backend ──
+from imprint_backend import register_imprint_routes
+register_imprint_routes(app)
 
 # ── Trade Journal API ──
 TRADE_JOURNAL_DIR = "./trade_journal"
