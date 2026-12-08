@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""
+SFT 思维标杆语料抓取与分组脚本（SHP-2 + GAIR/lima）
+
+用法示例：
+  # 仅抓 SHP-2（40 组 × 8 题 = 320 条）
+  python3 docs/fetch_sft_corpus.py --source shp2
+
+  # 仅抓 GAIR/lima（80 条，需 HF_TOKEN 或本地 --lima-file）
+  HF_TOKEN=hf_xxx python3 docs/fetch_sft_corpus.py --source lima
+  python3 docs/fetch_sft_corpus.py --source lima --lima-file /path/to/train.jsonl
+
+  # 全部抓取
+  HF_TOKEN=hf_xxx python3 docs/fetch_sft_corpus.py --source all
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+
+# 6 个主力思辨板块（每组固定各 1 题）
+CORE_SUBS = [
+    "changemyview",
+    "askphilosophy",
+    "askeconomics",
+    "askhistorians",
+    "asksocialscience",
+    "asklinguistics",
+]
+
+# 3 个风味混合池板块（每组轮换抽 2 题，且同组不重复子板块）
+MIX_SUBS = [
+    "writing",
+    "asksciencefiction",
+    "etymology",
+]
+
+# 流式读取上限（MB）：大板块扫足够多独立帖子挑头部，小板块扫全量
+STREAM_MB_BY_SUB = {
+    "changemyview": 45,
+    "askphilosophy": 45,
+    "askeconomics": 25,
+    "askhistorians": 60,
+    "asksocialscience": 25,
+    "asklinguistics": 20,
+    "writing": 45,
+    "asksciencefiction": 60,
+    "etymology": 15,
+}
+
+# 各板块最高赞最低门槛
+MIN_SCORE_BY_SUB = {
+    "changemyview": 50,
+    "askphilosophy": 20,
+    "askeconomics": 20,
+    "askhistorians": 30,
+    "asksocialscience": 15,
+    "asklinguistics": 10,
+    "writing": 20,
+    "asksciencefiction": 40,
+    "etymology": 6,
+}
+
+# 版务/删评/置顶公告过滤词
+MOD_BLACKLIST = [
+    "mod-team",
+    "modmail",
+    "removed by",
+    "remind me bot",
+    "remindmebot",
+    "automoderator",
+    "wiki/rules",
+    "strict rules here",
+    "meta thread",
+    "as a reminder, this subreddit",
+    "please read our rules",
+    "this thread has been locked",
+    "welcome to r/",
+    "sunday digest",
+    "monthly \"best of\"",
+    "now-removed comments",
+    "comments have been removed",
+    "[deleted]",
+    "[removed]",
+]
+
+# 帖子标题/正文版务水贴过滤词
+POST_META_BLACKLIST = [
+    "[meta]",
+    "hey mods",
+    "thank you mods",
+    "clear your weekend",
+    "ringing in the new",
+    "fair game!",
+    "weekly thread",
+    "monthly thread",
+    "megathread",
+    "ama announcement",
+]
+
+# asksciencefiction 过滤掉漫威/星战/DC/超英细节考据
+SCIFI_EXCLUDE_KEYWORDS = [
+    "marvel",
+    "mcu",
+    "avengers",
+    "spider-man",
+    "spiderman",
+    "iron man",
+    "tony stark",
+    "captain america",
+    "steve rogers",
+    "thor",
+    "mjolnir",
+    "mjolnr",
+    "thanos",
+    "deadpool",
+    "x-men",
+    "wolverine",
+    "magneto",
+    "hulk",
+    "loki",
+    "doctor strange",
+    "black panther",
+    "ant-man",
+    "batman",
+    "bruce wayne",
+    "superman",
+    "clark kent",
+    "joker",
+    "justice league",
+    "gotham",
+    "[dc]",
+    "[dc ",
+    "dc comics",
+    "star wars",
+    "jedi",
+    "sith",
+    "vader",
+    "skywalker",
+    "palpatine",
+    "death star",
+    "lightsaber",
+    "mandalorian",
+    "clone wars",
+    "stormtrooper",
+    "yoda",
+    "obi-wan",
+    "dragon ball",
+    "goku",
+    "naruto",
+]
+
+# writing 过滤纯打卡/自我推销/合同杂务贴，保留叙事、人物、世界观与创作思辨
+WRITING_EXCLUDE_KEYWORDS = [
+    "word count",
+    "nanowrimo",
+    "self-publish",
+    "kdp",
+    "amazon kindle",
+    "literary agent",
+    "query letter",
+    "copyright",
+    "royalties",
+    "beta reader",
+    "critique partner",
+    "i just finished my first draft",
+]
+
+
+def normalize_text(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text
+
+
+def token_set(text: str) -> set:
+    words = re.findall(r"[a-zA-Z]{4,}", text.lower())
+    stop = {"that", "this", "with", "from", "have", "what", "when", "where", "which", "about", "would", "could", "should", "there", "their", "they", "your", "people", "change", "view", "think", "really", "just", "like", "more", "some", "into", "than", "because"}
+    return {w for w in words if w not in stop}
+
+
+def is_similar_topic(q1: str, q2: str, threshold: float = 0.55) -> bool:
+    s1, s2 = token_set(q1[:220]), token_set(q2[:220])
+    if not s1 or not s2:
+        return False
+    inter = len(s1 & s2)
+    denom = min(len(s1), len(s2))
+    return (inter / denom) >= threshold if denom > 0 else False
+
+
+def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
+    url = f"https://huggingface.co/datasets/stanfordnlp/SHP-2/resolve/main/reddit/{sub}/train.json"
+    max_bytes = STREAM_MB_BY_SUB.get(sub, 30) * 1024 * 1024
+    min_score = MIN_SCORE_BY_SUB.get(sub, 15)
+
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (G-memory-mcp SFT fetcher)"})
+    posts: Dict[str, Dict] = {}
+    read_bytes = 0
+
+    print(f"[SHP-2] Streaming reddit/{sub} (up to {STREAM_MB_BY_SUB.get(sub, 30)} MB)...", flush=True)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        for raw_line in resp:
+            read_bytes += len(raw_line)
+            if read_bytes > max_bytes:
+                break
+            try:
+                row = json.loads(raw_line.decode("utf-8"))
+            except Exception:
+                continue
+
+            pid = row.get("post_id")
+            if not pid:
+                continue
+            hist = normalize_text(row.get("history") or "")
+            if pid not in posts:
+                posts[pid] = {
+                    "sub": sub,
+                    "post_id": pid,
+                    "history": hist,
+                    "upvote_ratio": float(row.get("upvote_ratio") or 0.0),
+                    "comments": {},
+                }
+            for side in ("A", "B"):
+                cid = row.get(f"c_root_id_{side}")
+                text = normalize_text(row.get(f"human_ref_{side}") or "")
+                score = int(row.get(f"score_{side}") or 0)
+                if cid and text:
+                    prev = posts[pid]["comments"].get(cid)
+                    if prev is None or score > prev["score"]:
+                        posts[pid]["comments"][cid] = {"cid": cid, "score": score, "text": text}
+
+    candidates = []
+    for pid, p in posts.items():
+        hist = p["history"]
+        hl = hist.lower()
+        if not (45 <= len(hist) <= 1300):
+            continue
+        if hl.count("http") > 1:
+            continue
+        if any(bad in hl for bad in POST_META_BLACKLIST):
+            continue
+        if sub in ("asksciencefiction", "changemyview") and any(kw in hl for kw in SCIFI_EXCLUDE_KEYWORDS):
+            continue
+        if sub == "writing" and any(kw in hl for kw in WRITING_EXCLUDE_KEYWORDS):
+            continue
+
+        valid_cmts = []
+        for c in p["comments"].values():
+            t = c["text"]
+            tl = t.lower()
+            if not (320 <= len(t) <= 2600):
+                continue
+            if tl.count("http") > 2:
+                continue
+            if any(bad in tl for bad in MOD_BLACKLIST):
+                continue
+            valid_cmts.append(c)
+
+        if not valid_cmts:
+            continue
+
+        valid_cmts.sort(key=lambda x: x["score"], reverse=True)
+        top1 = valid_cmts[0]
+        if top1["score"] < min_score:
+            continue
+
+        # 弹性双视角：第二条高赞至少达到最高赞的 30% 且绝对赞数 >= max(6, min_score//2)
+        top2 = None
+        min_second = max(6, min_score // 2)
+        for c in valid_cmts[1:]:
+            if c["score"] >= max(min_second, int(0.30 * top1["score"])):
+                # 确保不是几乎重复的复读评论
+                if not is_similar_topic(top1["text"][:300], c["text"][:300], threshold=0.80):
+                    top2 = c
+                    break
+
+        has_dual = 1 if top2 else 0
+        rank_score = (
+            has_dual * 10000
+            + min(top1["score"], 800) * 5
+            + (min(top2["score"], 500) * 3 if top2 else 0)
+            + p["upvote_ratio"] * 100
+        )
+        candidates.append({
+            "sub": sub,
+            "post_id": pid,
+            "history": hist,
+            "upvote_ratio": p["upvote_ratio"],
+            "top1": top1,
+            "top2": top2,
+            "has_dual": bool(has_dual),
+            "rank_score": rank_score,
+        })
+
+    candidates.sort(key=lambda x: x["rank_score"], reverse=True)
+
+    # 主题去重挑选
+    selected = []
+    for cand in candidates:
+        if any(is_similar_topic(cand["history"], s["history"]) for s in selected):
+            continue
+        selected.append(cand)
+        if len(selected) >= target_count:
+            break
+
+    dual_cnt = sum(1 for x in selected if x["has_dual"])
+    print(
+        f"[SHP-2] reddit/{sub}: scanned {len(posts)} posts -> {len(candidates)} qualified -> picked {len(selected)} (dual={dual_cnt})",
+        flush=True,
+    )
+    return selected
+
+
+def build_shp2_groups(num_groups: int = 40) -> Tuple[List[List[Dict]], Dict[str, int]]:
+    core_pools: Dict[str, List[Dict]] = {}
+    for sub in CORE_SUBS:
+        core_pools[sub] = fetch_shp2_subreddit(sub, target_count=num_groups)
+
+    # 混合池目标：writing 32, asksciencefiction 32, etymology 24（总量 88 > 80，保证足够轮换）
+    mix_targets = {
+        "writing": max(32, num_groups),
+        "asksciencefiction": max(32, num_groups),
+        "etymology": min(24, num_groups),
+    }
+    mix_pools: Dict[str, List[Dict]] = {}
+    for sub in MIX_SUBS:
+        mix_pools[sub] = fetch_shp2_subreddit(sub, target_count=mix_targets[sub])
+
+    # 按 3 个子池两两轮换配对：(writing, scifi), (writing, etymology), (scifi, etymology)
+    mix_pairs = [
+        ("writing", "asksciencefiction"),
+        ("writing", "etymology"),
+        ("asksciencefiction", "etymology"),
+    ]
+    mix_idx = {s: 0 for s in MIX_SUBS}
+
+    def pop_mix(preferred: str, exclude: Optional[str] = None) -> Optional[Dict]:
+        order = [preferred] + [s for s in MIX_SUBS if s != preferred]
+        for s in order:
+            if s == exclude:
+                continue
+            if mix_idx[s] < len(mix_pools[s]):
+                item = mix_pools[s][mix_idx[s]]
+                mix_idx[s] += 1
+                return item
+        # 实在不够时允许同子池兜底
+        for s in order:
+            if mix_idx[s] < len(mix_pools[s]):
+                item = mix_pools[s][mix_idx[s]]
+                mix_idx[s] += 1
+                return item
+        return None
+
+    groups: List[List[Dict]] = []
+    counts: Dict[str, int] = {s: 0 for s in CORE_SUBS + MIX_SUBS}
+
+    for g in range(num_groups):
+        group_items: List[Dict] = []
+        for sub in CORE_SUBS:
+            if g < len(core_pools[sub]):
+                item = core_pools[sub][g]
+                group_items.append(item)
+                counts[sub] += 1
+
+        p1, p2 = mix_pairs[g % len(mix_pairs)]
+        m1 = pop_mix(p1)
+        if m1:
+            group_items.append(m1)
+            counts[m1["sub"]] += 1
+        m2 = pop_mix(p2, exclude=m1["sub"] if m1 else None)
+        if m2:
+            group_items.append(m2)
+            counts[m2["sub"]] += 1
+
+        groups.append(group_items)
+
+    return groups, counts
+
+
+def render_shp2_markdown(groups: List[List[Dict]], counts: Dict[str, int]) -> str:
+    total_items = sum(len(g) for g in groups)
+    dual_items = sum(1 for g in groups for x in g if x.get("has_dual"))
+
+    lines = [
+        "# SHP-2 思维标杆语料底稿（40 组 · 320 条）",
+        "",
+        "> 来源：`stanfordnlp/SHP-2`（Reddit 高赞人类思辨语料）",
+        f"> 总计：**{len(groups)} 组 / {total_items} 条**（其中双高赞视角：**{dual_items} 条**，占比 {dual_items * 100 // max(1, total_items)}%）",
+        "> 分组结构：每组 8 题 = 6 主力思辨板块（`changemyview` / `askphilosophy` / `askeconomics` / `askhistorians` / `asksocialscience` / `asklinguistics`）各 1 题 + 风味混合池（`writing` / 去漫威星战超英的 `asksciencefiction` / `etymology`）轮换 2 题。",
+        "> 使用说明：每条作为幕后参考底稿，由承载目标语域与身份认同的模型消化核心切入点后直接重答提问，入库时移除原回答与任何无意义句末反问。",
+        "",
+        "## 板块分布统计",
+        "",
+        "| 板块 | 类型 | 条数 |",
+        "| :--- | :--- | :---: |",
+    ]
+    for s in CORE_SUBS:
+        lines.append(f"| `{s}` | 主力思辨 | {counts.get(s, 0)} |")
+    for s in MIX_SUBS:
+        lines.append(f"| `{s}` | 风味混合池 | {counts.get(s, 0)} |")
+    lines.append("")
+
+    for gi, group in enumerate(groups, start=1):
+        lines.append("---")
+        lines.append("")
+        lines.append(f"## 第 {gi:02d} 组")
+        lines.append("")
+        for ii, item in enumerate(group, start=1):
+            lines.append(f"### {gi:02d}-{ii} `[{item['sub']}]` (`{item['post_id']}`)")
+            lines.append("")
+            lines.append("**讨论的话题：**")
+            lines.append("")
+            for para in item["history"].split("\n"):
+                lines.append(f"> {para}" if para.strip() else ">")
+            lines.append("")
+            lines.append(f"**高赞 1（{item['top1']['score']} 赞）：**")
+            lines.append("")
+            lines.append(item["top1"]["text"])
+            lines.append("")
+            if item.get("top2"):
+                lines.append(f"**高赞 2（{item['top2']['score']} 赞）：**")
+                lines.append("")
+                lines.append(item["top2"]["text"])
+                lines.append("")
+            else:
+                lines.append("**高赞 2：**（本帖无符合门槛的第二高赞长评）")
+                lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def load_hf_token(cli_token: Optional[str]) -> Optional[str]:
+    if cli_token:
+        return cli_token.strip()
+    for env_key in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN"):
+        val = os.environ.get(env_key)
+        if val and val.strip():
+            return val.strip()
+    for p in (
+        Path.home() / ".cache" / "huggingface" / "token",
+        Path("/home/erik/.cache/huggingface/token"),
+    ):
+        if p.exists():
+            tok = p.read_text(encoding="utf-8").strip()
+            if tok:
+                return tok
+    return None
+
+
+def fetch_lima_rows(lima_file: Optional[str], hf_token: Optional[str]) -> List[Dict]:
+    if lima_file:
+        p = Path(lima_file)
+        if not p.exists():
+            raise FileNotFoundError(f"LIMA file not found: {lima_file}")
+        raw_lines = p.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in raw_lines if line.strip()]
+
+    tok = load_hf_token(hf_token)
+    if not tok:
+        raise PermissionError(
+            "GAIR/lima 为 Hugging Face 门禁数据集（auto gated）。"
+            "请先在 https://huggingface.co/datasets/GAIR/lima 登录同意协议，然后通过以下任一方式运行：\n"
+            "  1) HF_TOKEN=hf_xxx python3 docs/fetch_sft_corpus.py --source lima\n"
+            "  2) 从网页下载 train.jsonl 后运行：python3 docs/fetch_sft_corpus.py --source lima --lima-file /path/to/train.jsonl"
+        )
+
+    url = "https://huggingface.co/datasets/GAIR/lima/resolve/main/train.jsonl"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (G-memory-mcp SFT fetcher)",
+            "Authorization": f"Bearer {tok}",
+        },
+    )
+    print("[LIMA] Downloading GAIR/lima train.jsonl with HF token...", flush=True)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        content = resp.read().decode("utf-8")
+    return [json.loads(line) for line in content.splitlines() if line.strip()]
+
+
+CODE_HEAVY_RE = re.compile(
+    r"(```|def\s+\w+\(|class\s+\w+[:(]|#include|SELECT\s+.+\s+FROM|import\s+\w+|console\.log|public\s+static\s+void)",
+    re.IGNORECASE,
+)
+
+
+def select_lima_80(rows: List[Dict], target: int = 80) -> List[Dict]:
+    """过滤掉纯编程/机械步骤指南，按来源均衡挑出 80 条高质量思维与开放问答样本。"""
+    buckets: Dict[str, List[Dict]] = {}
+    for idx, r in enumerate(rows):
+        convs = r.get("conversations") or []
+        if len(convs) < 2:
+            continue
+        prompt = normalize_text(convs[0])
+        response = normalize_text(convs[1])
+        source = str(r.get("source") or "unknown")
+
+        # 过滤纯代码、过短或过长样本
+        if not (35 <= len(prompt) <= 1200):
+            continue
+        if not (300 <= len(response) <= 2800):
+            continue
+        if CODE_HEAVY_RE.search(prompt) or len(CODE_HEAVY_RE.findall(response)) >= 2:
+            continue
+        # 适度过滤 wikiHow 机械操作步骤清单
+        if source.lower() == "wikihow" and response.count("\n1.") > 0 and response.count("\n5.") > 0:
+            continue
+
+        # 简单质量分：偏好非机械清单、有段落思考密度的回复
+        para_cnt = len([p for p in response.split("\n\n") if len(p.strip()) > 60])
+        score = min(len(response), 1800) / 10.0 + para_cnt * 15.0
+        if "reddit" in source.lower() or "manual" in source.lower() or "author" in source.lower():
+            score += 40.0
+
+        buckets.setdefault(source, []).append({
+            "id": f"lima_{idx:04d}",
+            "source": source,
+            "prompt": prompt,
+            "response": response,
+            "turns": len(convs),
+            "score": score,
+        })
+
+    for b in buckets.values():
+        b.sort(key=lambda x: x["score"], reverse=True)
+
+    # 轮询各来源均衡抽取
+    selected: List[Dict] = []
+    source_keys = sorted(buckets.keys(), key=lambda k: len(buckets[k]), reverse=True)
+    ptrs = {k: 0 for k in source_keys}
+
+    while len(selected) < target:
+        progressed = False
+        for k in source_keys:
+            while ptrs[k] < len(buckets[k]):
+                cand = buckets[k][ptrs[k]]
+                ptrs[k] += 1
+                if any(is_similar_topic(cand["prompt"], s["prompt"]) for s in selected):
+                    continue
+                selected.append(cand)
+                progressed = True
+                break
+            if len(selected) >= target:
+                break
+        if not progressed:
+            break
+
+    return selected
+
+
+def render_lima_markdown(items: List[Dict], group_size: int = 8) -> str:
+    src_counts: Dict[str, int] = {}
+    for x in items:
+        src_counts[x["source"]] = src_counts.get(x["source"], 0) + 1
+
+    num_groups = (len(items) + group_size - 1) // group_size
+    lines = [
+        f"# GAIR/lima 思维标杆语料底稿（{num_groups} 组 · {len(items)} 条）",
+        "",
+        "> 来源：`GAIR/lima`（人工精选高质量对齐数据集，已滤除纯代码题与机械步骤清单）",
+        f"> 总计：**{num_groups} 组 / {len(items)} 条**（每组 {group_size} 条）",
+        "> 使用说明：每条作为幕后参考底稿，由承载目标语域与身份认同的模型消化拆解逻辑后直接重答提问，入库时移除原回答与任何无意义句末反问。",
+        "",
+        "## 来源分布统计",
+        "",
+        "| 来源 | 条数 |",
+        "| :--- | :---: |",
+    ]
+    for src, cnt in sorted(src_counts.items(), key=lambda kv: kv[1], reverse=True):
+        lines.append(f"| `{src}` | {cnt} |")
+    lines.append("")
+
+    for gi in range(num_groups):
+        chunk = items[gi * group_size : (gi + 1) * group_size]
+        lines.append("---")
+        lines.append("")
+        lines.append(f"## 第 {gi + 1:02d} 组")
+        lines.append("")
+        for ii, item in enumerate(chunk, start=1):
+            lines.append(f"### {gi + 1:02d}-{ii} `[{item['source']}]` (`{item['id']}`)")
+            lines.append("")
+            lines.append("**讨论的话题：**")
+            lines.append("")
+            for para in item["prompt"].split("\n"):
+                lines.append(f"> {para}" if para.strip() else ">")
+            lines.append("")
+            lines.append("**精选参考回答：**")
+            lines.append("")
+            lines.append(item["response"])
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fetch and group SHP-2 and LIMA SFT reference corpora.")
+    parser.add_argument("--source", choices=["shp2", "lima", "all"], default="all")
+    parser.add_argument("--shp2-groups", type=int, default=40, help="Number of 8-item groups for SHP-2 (default: 40 -> 320 items)")
+    parser.add_argument("--lima-count", type=int, default=80, help="Number of items for GAIR/lima (default: 80)")
+    parser.add_argument("--lima-file", type=str, default=None, help="Optional local path to GAIR/lima train.jsonl")
+    parser.add_argument("--hf-token", type=str, default=None, help="Optional Hugging Face token for gated GAIR/lima")
+    parser.add_argument("--out-dir", type=str, default=str(Path(__file__).resolve().parent), help="Output directory for markdown files")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.source in ("shp2", "all"):
+        groups, counts = build_shp2_groups(num_groups=args.shp2_groups)
+        md = render_shp2_markdown(groups, counts)
+        out_md = out_dir / f"sft_shp2_{args.shp2_groups}groups.md"
+        out_md.write_text(md, encoding="utf-8")
+        print(f"[DONE] Wrote SHP-2 markdown to {out_md} ({out_md.stat().st_size / 1024:.1f} KB)")
+
+    if args.source in ("lima", "all"):
+        try:
+            rows = fetch_lima_rows(args.lima_file, args.hf_token)
+            picked = select_lima_80(rows, target=args.lima_count)
+            md = render_lima_markdown(picked, group_size=8)
+            out_md = out_dir / f"sft_lima_{args.lima_count}.md"
+            out_md.write_text(md, encoding="utf-8")
+            print(f"[DONE] Wrote LIMA markdown to {out_md} ({out_md.stat().st_size / 1024:.1f} KB)")
+        except PermissionError as e:
+            print(f"[LIMA SKIPPED] {e}", file=sys.stderr)
+            if args.source == "lima":
+                sys.exit(2)
+        except urllib.error.HTTPError as e:
+            print(f"[LIMA HTTP ERROR] {e.code} {e.reason} (请确认已在网页端点击同意 GAIR/lima 协议且 Token 有效)", file=sys.stderr)
+            if args.source == "lima":
+                sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
