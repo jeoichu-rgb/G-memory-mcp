@@ -1432,9 +1432,11 @@ let editingTopicId = null;
 let exportConfig = {
   mode: 'SFT',
   includeThinking: true,
+  responseOnlyStrategy: 'empty_think', // 'empty_think' | 'skip'
   promptId: 'sp_persona'
 };
 let lastExportResult = null;
+let edExpandedArchivedThinks = new Set();
 
 /* ══════════════════════════════════════════════
    HELPERS
@@ -2073,9 +2075,9 @@ function renderEntryCard(item) {
           </div>
         </div>
         ${t.role === 'assistant' && thinkText ? `
-          <div class="think-box">
+          <div class="think-box" style="${item.target === 'Response' ? 'opacity:0.65;' : ''}">
             <button class="think-toggle" onclick="toggleThink('${thinkKey}')">
-              <span>Reasoning（思考文本）· ${thinkText.length} 字</span>
+              <span>Reasoning（思考文本）· ${thinkText.length} 字${item.target === 'Response' ? ' · 仅存档（导出自动剥离）' : ''}</span>
               <span>${thinkOpen ? '收起 ▴' : '展开 ▾'}</span>
             </button>
             ${thinkOpen ? `<div class="think-content">${esc(thinkText)}</div>` : ''}
@@ -2180,6 +2182,7 @@ function openEditor(itemId, presetTopicId) {
     document.getElementById('editorDeleteBtn').classList.add('hidden');
   }
   ui.showCptInEditor = editorDraft.target === 'Raw Text';
+  edExpandedArchivedThinks = new Set();
   renderEditorBody();
   document.getElementById('editorBackdrop').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
@@ -2229,14 +2232,26 @@ function renderEditorBody() {
           </div>
         </div>
 
-        ${t.role === 'assistant' ? `
-          <div class="sub-label">
-            <span>Reasoning（思考文本）<span class="ed-hint">可选</span></span>
-            ${hasRawReason ? `<button class="btn btn-ghost btn-xs" onclick="edRestoreRaw(${idx}, 'reasoning')">还原原文</button>` : ''}
-          </div>
-          <textarea class="field" rows="2" placeholder="模型的思考过程（导出时按开关拼进 <think> 或剥离）" oninput="edUpdateTurnText(${idx}, 'reasoning', this.value)">${esc(t.edited_reasoning || '')}</textarea>
-          ${hasRawReason ? `<div class="raw-preview">原文 Reasoning：${esc(t.raw_reasoning)}</div>` : ''}
-        ` : ''}
+        ${t.role === 'assistant' ? (
+          d.target === 'Response' && !edExpandedArchivedThinks.has(idx) ? `
+            <div class="think-box" style="margin:6px 0 8px;opacity:0.72;">
+              <button type="button" class="think-toggle" onclick="edToggleArchivedThink(${idx})">
+                <span>Reasoning（仅存档 · Target 为最终回答，导出时自动剥离原思考链${(t.edited_reasoning || '').trim() ? ' · ' + (t.edited_reasoning || '').trim().length + ' 字' : ''}）</span>
+                <span>展开查看 ▾</span>
+              </button>
+            </div>
+          ` : `
+            <div class="sub-label">
+              <span>Reasoning（思考文本）<span class="ed-hint">${d.target === 'Response' ? '仅存档 · 导出时自动剥离' : '可选'}</span></span>
+              <div style="display:flex;gap:4px;">
+                ${d.target === 'Response' ? `<button type="button" class="btn btn-ghost btn-xs" onclick="edToggleArchivedThink(${idx})">收起</button>` : ''}
+                ${hasRawReason ? `<button type="button" class="btn btn-ghost btn-xs" onclick="edRestoreRaw(${idx}, 'reasoning')">还原原文</button>` : ''}
+              </div>
+            </div>
+            <textarea class="field" rows="2" style="${d.target === 'Response' ? 'opacity:0.68;' : ''}" placeholder="模型的思考过程（导出时按开关拼进 <think> 或剥离）" oninput="edUpdateTurnText(${idx}, 'reasoning', this.value)">${esc(t.edited_reasoning || '')}</textarea>
+            ${hasRawReason ? `<div class="raw-preview">原文 Reasoning：${esc(t.raw_reasoning)}</div>` : ''}
+          `
+        ) : ''}
 
         <div class="sub-label">
           <span>${t.role === 'user' ? 'User 内容' : 'Response（最终回答）'}</span>
@@ -2410,6 +2425,13 @@ function edToggleTraining(id) {
 
 function edToggleTarget(id) {
   editorDraft.target = editorDraft.target === id ? '' : id;
+  if (editorDraft.target === 'Response') edExpandedArchivedThinks.clear();
+  renderEditorBody();
+}
+
+function edToggleArchivedThink(idx) {
+  if (edExpandedArchivedThinks.has(idx)) edExpandedArchivedThinks.delete(idx);
+  else edExpandedArchivedThinks.add(idx);
   renderEditorBody();
 }
 
@@ -2658,23 +2680,33 @@ function closeExportModal() {
   document.body.style.overflow = '';
 }
 
-function formatAssistantOutput(reasoning, response, includeThinking) {
-  const r = (reasoning || '').trim();
+function formatAssistantOutput(reasoning, response, includeThinking, emptyThink = false) {
   const body = (response || '').trim();
-  if (includeThinking && r) return `<think>\n${r}\n</think>\n${body}`;
+  if (!includeThinking) return body;
+  if (emptyThink) return `<think>\n\n</think>\n${body}`;
+  const r = (reasoning || '').trim();
+  if (r) return `<think>\n${r}\n</think>\n${body}`;
   return body;
 }
 
 function buildExportBundle() {
-  const { mode, includeThinking, promptId } = exportConfig;
+  const { mode, includeThinking, responseOnlyStrategy, promptId } = exportConfig;
   const promptObj = state.system_prompts.find(p => p.id === promptId) || state.system_prompts[0];
   const systemText = promptObj ? promptObj.content : '';
   const candidates = state.items.filter(x => x.status === 'ready' && x.training_type === mode);
   const errors = [];
   const samples = [];
+  let skippedCount = 0;
 
   candidates.forEach(item => {
     const turns = item.turns || [];
+    const isRespOnly = (item.target || '') === 'Response';
+    if (includeThinking && isRespOnly && responseOnlyStrategy === 'skip') {
+      skippedCount++;
+      return;
+    }
+    const useEmptyThink = includeThinking && isRespOnly && responseOnlyStrategy === 'empty_think';
+
     if (turns.length === 0) {
       errors.push({ itemId: item.id, title: item.title, reason: '没有任何对话轮次' });
       return;
@@ -2697,19 +2729,18 @@ function buildExportBundle() {
         errors.push({ itemId: item.id, title: item.title, reason: 'SFT 条目未勾选任何“参与训练”的 Assistant 轮次' });
         return;
       }
-      if (includeThinking) {
+      if (includeThinking && !useEmptyThink) {
         const missingThink = trainableIndices.find(i => !(turns[i].edited_reasoning || '').trim());
         if (missingThink !== undefined) {
           errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但第 #${missingThink + 1} 轮缺失 Reasoning（思考文本）` });
           return;
         }
       }
-      // SFT Multi-turn Slicer for LLaMA-Factory mask_history
       trainableIndices.forEach(endIdx => {
         const conv = turns.slice(0, endIdx + 1).map(t => ({
           from: t.role === 'user' ? 'human' : 'gpt',
           value: t.role === 'assistant'
-            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking)
+            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking, useEmptyThink)
             : t.edited_response.trim()
         }));
         samples.push({ system: systemText, conversations: conv });
@@ -2725,18 +2756,18 @@ function buildExportBundle() {
         const fallbackThink = (anchorTurn?.edited_reasoning || anchorTurn?.raw_reasoning || '').trim();
         const rejBody = (p.rejected_response || '').trim();
         const choBody = (p.chosen_response || '').trim();
-        const rejThink = (p.rejected_reasoning || '').trim() || fallbackThink;
-        const choThink = (p.chosen_reasoning || '').trim() || fallbackThink;
+        const rejThink = useEmptyThink ? '' : ((p.rejected_reasoning || '').trim() || fallbackThink);
+        const choThink = useEmptyThink ? '' : ((p.chosen_reasoning || '').trim() || fallbackThink);
         if (!rejBody || !choBody) {
           errors.push({ itemId: item.id, title: item.title, reason: `配对 #${pi + 1} 存在空回答` });
           return;
         }
-        if (includeThinking && (!rejThink || !choThink)) {
+        if (includeThinking && !useEmptyThink && (!rejThink || !choThink)) {
           errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但配对 #${pi + 1} 对应轮次缺失思考文本` });
           return;
         }
-        const rejFull = formatAssistantOutput(rejThink, rejBody, includeThinking);
-        const choFull = formatAssistantOutput(choThink, choBody, includeThinking);
+        const rejFull = formatAssistantOutput(rejThink, rejBody, includeThinking, useEmptyThink);
+        const choFull = formatAssistantOutput(choThink, choBody, includeThinking, useEmptyThink);
         if (rejFull === choFull) {
           errors.push({ itemId: item.id, title: item.title, reason: `配对 #${pi + 1} 的 Chosen 与 Rejected 完全相同` });
           return;
@@ -2744,7 +2775,7 @@ function buildExportBundle() {
         const history = turns.slice(0, p.turn_index).map(t => ({
           from: t.role === 'user' ? 'human' : 'gpt',
           value: t.role === 'assistant'
-            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking)
+            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking, useEmptyThink)
             : t.edited_response.trim()
         }));
         samples.push({
@@ -2757,7 +2788,7 @@ function buildExportBundle() {
     }
   });
 
-  return { candidatesCount: candidates.length, errors, samples };
+  return { candidatesCount: candidates.length, skippedCount, errors, samples };
 }
 
 function renderExportBody() {
@@ -2765,7 +2796,7 @@ function renderExportBody() {
 
   let resultHtml = '';
   if (lastExportResult) {
-    const { candidatesCount, errors, samples } = lastExportResult;
+    const { candidatesCount, skippedCount = 0, errors, samples } = lastExportResult;
     if (errors.length > 0) {
       resultHtml = `
         <div class="alert-box alert-err">
@@ -2779,12 +2810,12 @@ function renderExportBody() {
         </div>
       `;
     } else if (samples.length === 0) {
-      resultHtml = `<div class="alert-box alert-err">没有符合条件的 Ready（就绪）语料可供导出。</div>`;
+      resultHtml = `<div class="alert-box alert-err">没有符合条件的 Ready（就绪）语料可供导出${skippedCount ? `（已按策略跳过 ${skippedCount} 条 Response 语料）` : ''}。</div>`;
     } else {
       const preview = JSON.stringify(samples.slice(0, 2), null, 2);
       resultHtml = `
         <div class="alert-box alert-ok" style="margin-bottom:10px;">
-          自检通过：${candidatesCount} 条 Ready 语料已切片生成 <strong>${samples.length} 条</strong> LLaMA-Factory 标准样本（${exportConfig.mode === 'SFT' ? 'ShareGPT 多轮切片 · 配合 mask_history' : 'DPO / ORPO 偏好配对'}）。
+          自检通过：${candidatesCount} 条 Ready 语料${skippedCount ? `（跳过 ${skippedCount} 条仅最终回答）` : ''}已切片生成 <strong>${samples.length} 条</strong> LLaMA-Factory 标准样本（${exportConfig.mode === 'SFT' ? 'ShareGPT 多轮切片 · 配合 mask_history' : 'DPO / ORPO 偏好配对'}）。
         </div>
         <div class="ed-label"><span>样本预览（前 2 条）</span></div>
         <pre class="json-preview">${esc(preview)}</pre>
@@ -2805,8 +2836,21 @@ function renderExportBody() {
       </div>
       <label class="switch-inline">
         <input type="checkbox" ${exportConfig.includeThinking ? 'checked' : ''} onchange="exportConfig.includeThinking=this.checked;lastExportResult=null;renderExportBody()">
-        <span>包含 Reasoning（思考文本），导出时自动包裹 <code>&lt;think&gt;...&lt;/think&gt;</code>（关闭则剥离思考链）</span>
+        <span>包含 Reasoning（思考文本），导出时自动包裹 <code>&lt;think&gt;...&lt;/think&gt;</code>（关闭则全部剥离思考链）</span>
       </label>
+      ${exportConfig.includeThinking ? `
+        <div style="margin-top:11px;padding:9px 11px;border-radius:6px;background:var(--bg-elev);border:1px solid var(--border);">
+          <div class="sub-label" style="margin:0 0 6px;">遇到 <strong>Target = Response（最终回答）</strong> 语料时的处理方式：</div>
+          <div class="seg-group">
+            <button class="seg-btn ${exportConfig.responseOnlyStrategy === 'empty_think' ? 'active' : ''}" onclick="exportConfig.responseOnlyStrategy='empty_think';lastExportResult=null;renderExportBody()">
+              混合思考：剥离原 CoT，输出空 &lt;think&gt;&lt;/think&gt;（推荐 Qwen 27B）
+            </button>
+            <button class="seg-btn ${exportConfig.responseOnlyStrategy === 'skip' ? 'active' : ''}" onclick="exportConfig.responseOnlyStrategy='skip';lastExportResult=null;renderExportBody()">
+              严格隔离：仅导出 Both / Reasoning，跳过仅最终回答
+            </button>
+          </div>
+        </div>
+      ` : ''}
     </div>
 
     <div class="ed-section">
@@ -2858,12 +2902,14 @@ async function runExportPreview() {
         body: JSON.stringify({
           mode: exportConfig.mode,
           include_thinking: exportConfig.includeThinking,
+          response_only_strategy: exportConfig.responseOnlyStrategy,
           prompt_id: exportConfig.promptId,
           download: false
         })
       });
       lastExportResult = {
         candidatesCount: res.candidates_count,
+        skippedCount: res.skipped_count || 0,
         errors: (res.errors || []).map(e => ({ itemId: e.item_id, title: e.title, reason: e.reason })),
         samples: res.samples || []
       };

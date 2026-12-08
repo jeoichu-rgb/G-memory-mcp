@@ -4583,6 +4583,7 @@ connectWS();
   let impDraft = null;
   let impShowCpt = false;
   let impWide = false;
+  let impExpandedArchivedThinks = new Set();
 
   function impEsc(s) {
     return String(s ?? '')
@@ -4808,14 +4809,24 @@ connectWS();
             </div>
           </div>
 
-          ${t.role === 'assistant' ? `
-            <div class="imp-sub">
-              <span>Reasoning（思考文本）</span>
-              ${hasRawReason ? `<button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.restore(${idx},'reasoning')">还原原文</button>` : ''}
-            </div>
-            <textarea class="imp-field" rows="2" placeholder="模型思考文本（可选）" oninput="window._imp.setText(${idx},'reasoning',this.value)">${impEsc(t.edited_reasoning || '')}</textarea>
-            ${hasRawReason ? `<div class="imp-raw">原文 Reasoning：${impEsc(t.raw_reasoning)}</div>` : ''}
-          ` : ''}
+          ${t.role === 'assistant' ? (
+            d.target === 'Response' && !impExpandedArchivedThinks.has(idx) ? `
+              <div style="margin:6px 0 8px;padding:6px 9px;border-radius:6px;background:var(--imp-elev);border:1px solid var(--imp-border);opacity:0.75;display:flex;align-items:center;justify-content:space-between;gap:6px;font-family:var(--imp-sans);font-size:11px;color:var(--imp-dim);">
+                <span>Reasoning（仅存档 · Target 为最终回答，导出自动剥离${(t.edited_reasoning || '').trim() ? ' · ' + (t.edited_reasoning || '').trim().length + ' 字' : ''}）</span>
+                <button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.toggleArchThink(${idx})">查看 ▾</button>
+              </div>
+            ` : `
+              <div class="imp-sub">
+                <span>Reasoning（思考文本）${d.target === 'Response' ? '<span style="opacity:0.75;"> · 仅存档，导出自动剥离</span>' : ''}</span>
+                <div style="display:flex;gap:4px;">
+                  ${d.target === 'Response' ? `<button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.toggleArchThink(${idx})">收起</button>` : ''}
+                  ${hasRawReason ? `<button type="button" class="imp-btn imp-btn-ghost imp-btn-xs" onclick="window._imp.restore(${idx},'reasoning')">还原原文</button>` : ''}
+                </div>
+              </div>
+              <textarea class="imp-field" rows="2" style="${d.target === 'Response' ? 'opacity:0.68;' : ''}" placeholder="模型思考文本（可选）" oninput="window._imp.setText(${idx},'reasoning',this.value)">${impEsc(t.edited_reasoning || '')}</textarea>
+              ${hasRawReason ? `<div class="imp-raw">原文 Reasoning：${impEsc(t.raw_reasoning)}</div>` : ''}
+            `
+          ) : ''}
 
           <div class="imp-sub">
             <span>${t.role === 'user' ? 'User 内容' : 'Response（最终回答）'}</span>
@@ -5017,6 +5028,7 @@ connectWS();
       preference_pairs: []
     };
     impShowCpt = false;
+    impExpandedArchivedThinks = new Set();
     renderImpDrawer();
     syncImpTopics();
     document.getElementById('impDrawerBackdrop').classList.add('open');
@@ -5109,6 +5121,12 @@ connectWS();
     toggleTarget(id) {
       if (!impDraft) return;
       impDraft.target = impDraft.target === id ? '' : id;
+      if (impDraft.target === 'Response') impExpandedArchivedThinks.clear();
+      renderImpDrawer();
+    },
+    toggleArchThink(idx) {
+      if (impExpandedArchivedThinks.has(idx)) impExpandedArchivedThinks.delete(idx);
+      else impExpandedArchivedThinks.add(idx);
       renderImpDrawer();
     },
     toggleCpt(v) { impShowCpt = v; renderImpDrawer(); },

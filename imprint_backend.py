@@ -327,6 +327,7 @@ class PromptUpdatePayload(BaseModel):
 class ExportRequest(BaseModel):
     mode: str = "SFT"  # SFT | Preference
     include_thinking: bool = True
+    response_only_strategy: str = "empty_think"  # empty_think | skip
     prompt_id: str = "sp_persona"
     download: bool = False
 
@@ -575,10 +576,19 @@ def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
 # ══════════════════════════════════════════════
 # LLAMA-FACTORY EXPORTER & VALIDATOR
 # ══════════════════════════════════════════════
-def _format_assistant_value(reasoning: str, response: str, include_thinking: bool) -> str:
-    r = (reasoning or "").strip()
+def _format_assistant_value(
+    reasoning: str,
+    response: str,
+    include_thinking: bool,
+    empty_think: bool = False,
+) -> str:
     body = (response or "").strip()
-    if include_thinking and r:
+    if not include_thinking:
+        return body
+    if empty_think:
+        return f"<think>\n\n</think>\n{body}"
+    r = (reasoning or "").strip()
+    if r:
         return f"<think>\n{r}\n</think>\n{body}"
     return body
 
@@ -588,9 +598,12 @@ def build_export_bundle(
     mode: str,
     include_thinking: bool,
     prompt_id: str,
-) -> Tuple[int, List[Dict[str, str]], List[Dict[str, Any]]]:
+    response_only_strategy: str = "empty_think",
+) -> Tuple[int, int, List[Dict[str, str]], List[Dict[str, Any]]]:
     if mode not in {"SFT", "Preference"}:
         raise HTTPException(status_code=400, detail="导出用途仅支持 SFT 或 Preference")
+    if response_only_strategy not in {"empty_think", "skip"}:
+        raise HTTPException(status_code=400, detail="response_only_strategy 仅支持 empty_think 或 skip")
 
     prompt_row = conn.execute("SELECT content FROM system_prompts WHERE id = ?", (prompt_id,)).fetchone()
     if not prompt_row:
@@ -605,11 +618,19 @@ def build_export_bundle(
 
     errors: List[Dict[str, str]] = []
     samples: List[Dict[str, Any]] = []
+    skipped_count = 0
 
     for item in items:
         item_id = item["id"]
         title = item["title"] or "未命名语料"
         turns = item["turns"]
+        is_response_only = (item.get("target") or "") == "Response"
+
+        if include_thinking and is_response_only and response_only_strategy == "skip":
+            skipped_count += 1
+            continue
+
+        use_empty_think = include_thinking and is_response_only and response_only_strategy == "empty_think"
 
         if not turns:
             errors.append({"item_id": item_id, "title": title, "reason": "没有任何对话轮次"})
@@ -637,7 +658,7 @@ def build_export_bundle(
                 )
                 continue
 
-            if include_thinking:
+            if include_thinking and not use_empty_think:
                 missing_idx = next(
                     (idx for idx in trainable_indices if not (turns[idx]["edited_reasoning"] or "").strip()),
                     None,
@@ -663,7 +684,10 @@ def build_export_bundle(
                             {
                                 "from": "gpt",
                                 "value": _format_assistant_value(
-                                    t["edited_reasoning"], t["edited_response"], include_thinking
+                                    t["edited_reasoning"],
+                                    t["edited_response"],
+                                    include_thinking,
+                                    empty_think=use_empty_think,
                                 ),
                             }
                         )
@@ -687,13 +711,13 @@ def build_export_bundle(
 
                 rej_body = (p.get("rejected_response") or "").strip()
                 cho_body = (p.get("chosen_response") or "").strip()
-                rej_think = (p.get("rejected_reasoning") or "").strip() or fallback_think
-                cho_think = (p.get("chosen_reasoning") or "").strip() or fallback_think
+                rej_think = "" if use_empty_think else ((p.get("rejected_reasoning") or "").strip() or fallback_think)
+                cho_think = "" if use_empty_think else ((p.get("chosen_reasoning") or "").strip() or fallback_think)
 
                 if not rej_body or not cho_body:
                     errors.append({"item_id": item_id, "title": title, "reason": f"配对 #{p_idx + 1} 存在空回答"})
                     continue
-                if include_thinking and (not rej_think or not cho_think):
+                if include_thinking and not use_empty_think and (not rej_think or not cho_think):
                     errors.append(
                         {
                             "item_id": item_id,
@@ -703,8 +727,8 @@ def build_export_bundle(
                     )
                     continue
 
-                rej_full = _format_assistant_value(rej_think, rej_body, include_thinking)
-                cho_full = _format_assistant_value(cho_think, cho_body, include_thinking)
+                rej_full = _format_assistant_value(rej_think, rej_body, include_thinking, empty_think=use_empty_think)
+                cho_full = _format_assistant_value(cho_think, cho_body, include_thinking, empty_think=use_empty_think)
                 if rej_full == cho_full:
                     errors.append(
                         {
@@ -724,7 +748,10 @@ def build_export_bundle(
                             {
                                 "from": "gpt",
                                 "value": _format_assistant_value(
-                                    t["edited_reasoning"], t["edited_response"], include_thinking
+                                    t["edited_reasoning"],
+                                    t["edited_response"],
+                                    include_thinking,
+                                    empty_think=use_empty_think,
                                 ),
                             }
                         )
@@ -737,7 +764,7 @@ def build_export_bundle(
                     }
                 )
 
-    return len(items), errors, samples
+    return len(items), skipped_count, errors, samples
 
 
 # ══════════════════════════════════════════════
@@ -1111,11 +1138,12 @@ def api_stats():
 def api_export(req: ExportRequest):
     init_db()
     with get_conn() as conn:
-        candidates_count, errors, samples = build_export_bundle(
+        candidates_count, skipped_count, errors, samples = build_export_bundle(
             conn=conn,
             mode=req.mode,
             include_thinking=req.include_thinking,
             prompt_id=req.prompt_id,
+            response_only_strategy=req.response_only_strategy,
         )
 
     if errors or not samples:
@@ -1124,6 +1152,7 @@ def api_export(req: ExportRequest):
             content={
                 "ok": False,
                 "candidates_count": candidates_count,
+                "skipped_count": skipped_count,
                 "sample_count": len(samples),
                 "errors": errors,
                 "samples": [],
@@ -1143,6 +1172,7 @@ def api_export(req: ExportRequest):
     return {
         "ok": True,
         "candidates_count": candidates_count,
+        "skipped_count": skipped_count,
         "sample_count": len(samples),
         "errors": [],
         "preview": samples[:3],
