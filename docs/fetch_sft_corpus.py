@@ -486,13 +486,144 @@ def fetch_lima_rows(lima_file: Optional[str], hf_token: Optional[str]) -> List[D
 
 
 CODE_HEAVY_RE = re.compile(
-    r"(```|def\s+\w+\(|class\s+\w+[:(]|#include|SELECT\s+.+\s+FROM|import\s+\w+|console\.log|public\s+static\s+void)",
+    r"(```|<code>|def\s+\w+\(|class\s+\w+[:(]|#include|SELECT\s+.+\s+FROM|import\s+\w+|console\.log|public\s+static\s+void|\bpython\b|\bjavascript\b|\bjava\b|\bc\+\+\b|\bhtml\b|\bcss\b|\bsql\b|\bregex\b|\bgit\b|\bdocker\b|\bkubernetes\b|\bffmpeg\b|\bnumpy\b|\bpandas\b|\bseaborn\b|\bpytorch\b|\btensorflow\b|\bexcel\b|\blatex\b|\bgoogle docs\b|\bgoogle documents\b|\bsketchup\b|\bphotoshop\b|\bwordpress\b|\bwindows\b|\bmac os\b|\bmacos\b|\blinux\b|\bubuntu\b|\bbash\b|\bcommand line\b|\bterminal\b|\bapi\b|\bjson\b|\bxml\b|\bcsv\b|\bhttp\b|\btcp\b|\budp\b|\bdns\b|\bmd5\b|\bsha256\b|\bapex\b|\bsalesforce\b|\baws\b|\bazure\b|\bnginx\b|\bapache\b|\bmysql\b|\bpostgres\b|\bandroid\b|\bios\b|\bxcode\b|\bvisual studio\b|\bvs code\b)",
     re.IGNORECASE,
 )
 
+# LIMA 过滤影视/游戏/桌游/动漫/同人剧情考据与设定讨论
+LIMA_FICTION_LORE_KEYWORDS = SCIFI_EXCLUDE_KEYWORDS + [
+    "harry potter",
+    "voldemort",
+    "dumbledore",
+    "hogwarts",
+    "hermione",
+    "snape",
+    "sirius",
+    "horcrux",
+    "d&d",
+    "dnd",
+    "dungeons and dragons",
+    "dungeons & dragons",
+    "5th level",
+    "two-weapon fighting",
+    "spell slot",
+    "dungeon master",
+    "lord of the rings",
+    "lotr",
+    "tolkien",
+    "gandalf",
+    "frodo",
+    "sauron",
+    "middle-earth",
+    "game of thrones",
+    "westeros",
+    "pokemon",
+    "pokémon",
+    "minecraft",
+    "zelda",
+    "skyrim",
+    "witcher",
+    "world of warcraft",
+    "elden ring",
+    "dark souls",
+    "final fantasy",
+    "anime",
+    "manga",
+    "one piece",
+    "bleach",
+    "attack on titan",
+    "star trek",
+    "doctor who",
+    "breaking bad",
+    "stranger things",
+    "simpsons",
+    "south park",
+    "disney",
+    "pixar",
+    "xbox",
+    "playstation",
+    "nintendo",
+    "video game",
+    "honor of kings",
+    "league of legends",
+    "dota",
+    "fortnite",
+    "valorant",
+    "superhero",
+    "villain",
+    "rap battle",
+    "faster than light",
+    "ftl:",
+]
+
+# LIMA 过滤机械杂务/工具教程/模板文案/旅游菜谱/家电维修
+LIMA_CHORE_KEYWORDS = [
+    "plan my vacation",
+    "vacation plan",
+    "planning a trip",
+    "itinerary",
+    "surprise party",
+    "lesson plan",
+    "training plan",
+    "workout plan",
+    "meal plan",
+    "food plan",
+    "compelling ad",
+    "cocktail bar",
+    "recipe",
+    "write an email",
+    "write a email",
+    "by email",
+    "response email",
+    "customer service",
+    "customer's request",
+    "get refunded",
+    "thesis acknowledgement",
+    "team night out",
+    "budget estimate",
+    "illuminating serum",
+    "work with influencers",
+    "elevate my brand",
+    "cover letter",
+    "resume",
+    "resumé",
+    "facebook group",
+    "instagram",
+    "tiktok",
+    "tweet",
+    "nespresso",
+    "romex",
+    "conduit",
+    "circuit breaker",
+    "plumbing",
+    "drywall",
+    "dishwasher",
+    "washing machine",
+    "word count",
+    "landscape in google",
+    "recommend me 10",
+    "box office",
+    "20 questions",
+    "im them something",
+    "mba program",
+    "north ridge of mount",
+    "boulder training",
+    "picking up girls",
+    "iclr",
+    "cmu natural language",
+    "kmp algorithm",
+    "naming conventions",
+    "fft",
+    "nyquist",
+    "mips processor",
+    "slater type orbitals",
+    "dos games",
+    "pci graphics",
+]
+
 
 def select_lima_80(rows: List[Dict], target: int = 80) -> List[Dict]:
-    """过滤掉纯编程/机械步骤指南，按来源均衡挑出 80 条高质量思维与开放问答样本。"""
+    """过滤掉纯编程、NLP机械题、wikiHow步骤指南、影视/游戏/桌游剧情讨论与生活杂务，挑出高质量思维与开放问答样本。"""
     buckets: Dict[str, List[Dict]] = {}
     for idx, r in enumerate(rows):
         convs = r.get("conversations") or []
@@ -500,24 +631,46 @@ def select_lima_80(rows: List[Dict], target: int = 80) -> List[Dict]:
             continue
         prompt = normalize_text(convs[0])
         response = normalize_text(convs[1])
-        source = str(r.get("source") or "unknown")
+        source = str(r.get("source") or "unknown").lower()
 
-        # 过滤纯代码、过短或过长样本
+        # 排除纯机械任务（nlp 基准题）与步骤攻略（wikihow）
+        if source in ("nlp", "wikihow"):
+            continue
+
+        # 过滤过短或过长样本
         if not (35 <= len(prompt) <= 1200):
             continue
-        if not (300 <= len(response) <= 2800):
-            continue
-        if CODE_HEAVY_RE.search(prompt) or len(CODE_HEAVY_RE.findall(response)) >= 2:
-            continue
-        # 适度过滤 wikiHow 机械操作步骤清单
-        if source.lower() == "wikihow" and response.count("\n1.") > 0 and response.count("\n5.") > 0:
+        if not (350 <= len(response) <= 2800):
             continue
 
-        # 简单质量分：偏好非机械清单、有段落思考密度的回复
+        pl = prompt.lower()
+        rl = response.lower()
+        combined = pl + "\n" + rl
+
+        # 过滤编程/软件/系统运维
+        if CODE_HEAVY_RE.search(prompt) or len(CODE_HEAVY_RE.findall(response)) >= 2:
+            continue
+        # 过滤影视/游戏/星战/超英/桌游等剧情与设定讨论
+        if any(kw in combined for kw in LIMA_FICTION_LORE_KEYWORDS):
+            continue
+        # 过滤机械生活杂务/教程/模板文案
+        if any(kw in pl for kw in LIMA_CHORE_KEYWORDS):
+            continue
+        # 过滤纯指令改写/摘要/翻译/抽信息类
+        if re.match(r"^(translate|summarize|extract|rewrite|edit this|pretend to be|act as)\b", pl):
+            continue
+        # 过滤过多链接
+        if rl.count("http") > 3:
+            continue
+
+        # 质量分：偏好有段落思考密度、少机械列表的回复
         para_cnt = len([p for p in response.split("\n\n") if len(p.strip()) > 60])
-        score = min(len(response), 1800) / 10.0 + para_cnt * 15.0
-        if "reddit" in source.lower() or "manual" in source.lower() or "author" in source.lower():
-            score += 40.0
+        bullet_cnt = len(re.findall(r"(?m)^\s*([-*]|\d+\.)\s+", response))
+        score = min(len(response), 2000) / 10.0 + para_cnt * 18.0 - max(0, bullet_cnt - 4) * 8.0
+        if source in ("stackexchange", "multi_turn"):
+            score += 35.0
+        elif source == "authors":
+            score += 20.0
 
         buckets.setdefault(source, []).append({
             "id": f"lima_{idx:04d}",
@@ -531,20 +684,32 @@ def select_lima_80(rows: List[Dict], target: int = 80) -> List[Dict]:
     for b in buckets.values():
         b.sort(key=lambda x: x["score"], reverse=True)
 
-    # 轮询各来源均衡抽取
+    # 配额上限：控制 writingprompts 占比（最多 10 条做风味调剂），其余主吃 stackexchange / authors / multi_turn
+    max_by_source = {
+        "writingprompts": min(10, max(4, target // 8)),
+    }
+    picked_by_source: Dict[str, int] = {k: 0 for k in buckets}
+
     selected: List[Dict] = []
-    source_keys = sorted(buckets.keys(), key=lambda k: len(buckets[k]), reverse=True)
+    source_keys = [k for k in ("stackexchange", "authors", "multi_turn", "writingprompts") if k in buckets]
+    for k in buckets:
+        if k not in source_keys:
+            source_keys.append(k)
     ptrs = {k: 0 for k in source_keys}
 
     while len(selected) < target:
         progressed = False
         for k in source_keys:
+            cap = max_by_source.get(k, target)
+            if picked_by_source[k] >= cap:
+                continue
             while ptrs[k] < len(buckets[k]):
                 cand = buckets[k][ptrs[k]]
                 ptrs[k] += 1
                 if any(is_similar_topic(cand["prompt"], s["prompt"]) for s in selected):
                     continue
                 selected.append(cand)
+                picked_by_source[k] += 1
                 progressed = True
                 break
             if len(selected) >= target:
