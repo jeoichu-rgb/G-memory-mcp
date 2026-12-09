@@ -1433,6 +1433,9 @@ let exportConfig = {
   mode: 'SFT',
   includeThinking: true,
   responseOnlyStrategy: 'empty_think', // 'empty_think' | 'skip'
+  stripHistoryThinking: true,
+  maxContextTokens: 3500,
+  cleanHardWraps: true,
   promptId: 'sp_persona'
 };
 let lastExportResult = null;
@@ -1488,6 +1491,147 @@ function getTopicName(id) {
   if (!id) return null;
   const t = state.topics.find(x => x.id === id);
   return t ? t.name : null;
+}
+
+const RE_CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/g;
+const RE_CJK_ONE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+const RE_ASCII_WORD = /[A-Za-z0-9_]+/g;
+const RE_LIST_OR_HEADING = /^\s*(?:[-*•·>]|#+|\d+[.)、])\s*/;
+const RE_SENTENCE_END = /[。！？!?…；;：:]["'”’）)】》」』]*\s*$/;
+const RE_TRAIL_ALPHA = /([A-Za-z]+)$/;
+const RE_LEAD_ALPHA = /^([A-Za-z]+)/;
+
+function estimateTokens(text) {
+  if (!text) return 0;
+  const s = String(text);
+  if (!s.trim()) return 0;
+  const cjkMatches = s.match(RE_CJK);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const noCjk = s.replace(RE_CJK, ' ');
+  let wordTokens = 0;
+  const words = noCjk.match(RE_ASCII_WORD) || [];
+  for (const w of words) {
+    wordTokens += Math.max(1.0, w.length / 3.5);
+  }
+  const rest = noCjk.replace(RE_ASCII_WORD, '');
+  let otherNonWs = 0;
+  for (let i = 0; i < rest.length; i++) {
+    if (!/\s/.test(rest[i])) otherNonWs++;
+  }
+  const est = cjkCount * 1.0 + wordTokens + otherNonWs * 0.5;
+  return Math.max(1, Math.round(est));
+}
+
+function formatTokens(n) {
+  if (!n || n <= 0) return '0';
+  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(2).replace(/\.?0+$/, '')}k`;
+  return String(n);
+}
+
+function displayWidth(line) {
+  let w = 0;
+  for (let i = 0; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    if (
+      (code >= 0x3000 && code <= 0x303F) ||
+      (code >= 0x3400 && code <= 0x4DBF) ||
+      (code >= 0x4E00 && code <= 0x9FFF) ||
+      (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0xFF00 && code <= 0xFFEF)
+    ) {
+      w += 2;
+    } else {
+      w += 1;
+    }
+  }
+  return w;
+}
+
+function cleanHardWraps(text) {
+  if (!text) return { text: '', fixed: 0 };
+  const normalized = String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const parts = normalized.split(/(\n{2,})/);
+  let fixed = 0;
+  const out = [];
+
+  for (const part of parts) {
+    if (!part || part.startsWith('\n\n')) {
+      out.push(part);
+      continue;
+    }
+    const lines = part.split('\n');
+    if (lines.length <= 1) {
+      out.push(part);
+      continue;
+    }
+    const merged = [lines[0]];
+    for (let i = 1; i < lines.length; i++) {
+      const nxt = lines[i];
+      const prev = merged[merged.length - 1];
+      const prevStripped = prev.replace(/\s+$/, '');
+      const nxtStripped = nxt.replace(/^\s+/, '');
+      if (!prevStripped || !nxtStripped || RE_LIST_OR_HEADING.test(nxtStripped) || RE_SENTENCE_END.test(prevStripped)) {
+        merged.push(nxt);
+        continue;
+      }
+      const hasCjk = RE_CJK_ONE.test(prevStripped);
+      const width = displayWidth(prevStripped);
+      const threshold = hasCjk ? 56 : 60;
+      if (width >= threshold) {
+        const mPrev = RE_TRAIL_ALPHA.exec(prevStripped);
+        const mNxt = RE_LEAD_ALPHA.exec(nxtStripped);
+        if (mPrev && mNxt) {
+          if (hasCjk && (mPrev[1].length <= 2 || mNxt[1].length <= 3)) {
+            merged[merged.length - 1] = prevStripped + nxtStripped;
+          } else {
+            merged[merged.length - 1] = prevStripped + ' ' + nxtStripped;
+          }
+        } else if (hasCjk) {
+          merged[merged.length - 1] = prevStripped + nxtStripped;
+        } else {
+          merged[merged.length - 1] = prevStripped + ' ' + nxtStripped;
+        }
+        fixed++;
+      } else {
+        merged.push(nxt);
+      }
+    }
+    out.push(merged.join('\n'));
+  }
+  return { text: out.join(''), fixed };
+}
+
+function calcEffectiveTurnTokens(turn, target) {
+  const resp = (turn.edited_response || turn.raw_response || '').trim();
+  if (target === 'Response') return estimateTokens(resp);
+  const rawReason = (turn.edited_reasoning || turn.raw_reasoning || '').trim();
+  const cleanedReason = rawReason ? cleanHardWraps(rawReason).text.trim() : '';
+  if (cleanedReason) {
+    return estimateTokens(cleanedReason) + estimateTokens(resp) + 6;
+  }
+  return estimateTokens(resp);
+}
+
+function calcItemTrainMetrics(item) {
+  const turns = item.turns || [];
+  let assistantTotal = 0;
+  let trainableTurns = 0;
+  let contextOnlyAssistant = 0;
+  let effectiveTokens = 0;
+  const target = item.target || '';
+  for (const t of turns) {
+    if (t.role === 'assistant') {
+      assistantTotal++;
+      if (t.is_trainable) {
+        trainableTurns++;
+        effectiveTokens += calcEffectiveTurnTokens(t, target);
+      } else {
+        contextOnlyAssistant++;
+      }
+    }
+  }
+  return { assistantTotal, trainableTurns, contextOnlyAssistant, effectiveTokens };
 }
 
 function getFilteredItems() {
@@ -1557,41 +1701,79 @@ function renderRatio() {
   const refReady = ready.filter(x => x.training_type === 'Reference');
   const prefPairTotal = prefReady.reduce((acc, it) => acc + (it.preference_pairs?.length || 0), 0);
 
-  // Compute A-H totals & inner sub-tag breakdown across Ready items
+  let totalTrainableTurns = 0;
+  state.items.forEach(it => {
+    totalTrainableTurns += calcItemTrainMetrics(it).trainableTurns;
+  });
+
+  let sftTrainableTurns = 0;
+  let sftTotalTokens = 0;
+  const sftMetricsById = new Map();
+  sftReady.forEach(it => {
+    const m = calcItemTrainMetrics(it);
+    sftMetricsById.set(it.id, m);
+    sftTrainableTurns += m.trainableTurns;
+    sftTotalTokens += m.effectiveTokens;
+  });
+
+  // Compute A-H totals & inner sub-tag breakdown (items + effective SFT turns/tokens)
   const tagCounts = {};
+  const tagSftTurns = {};
+  const tagSftTokens = {};
   const groupStats = CATEGORY_GROUPS.map(g => {
     let mentions = 0;
     let itemCount = 0;
+    let sftTurns = 0;
+    let sftTokens = 0;
     ready.forEach(it => {
       const cats = it.categories || [];
+      const isSft = it.training_type === 'SFT';
+      const m = isSft ? (sftMetricsById.get(it.id) || { trainableTurns: 0, effectiveTokens: 0 }) : null;
       let hit = false;
+      const seenTags = new Set();
       cats.forEach(cid => {
         if (cid.startsWith(g.code + ':')) {
           mentions++;
           tagCounts[cid] = (tagCounts[cid] || 0) + 1;
+          if (isSft && !seenTags.has(cid)) {
+            seenTags.add(cid);
+            tagSftTurns[cid] = (tagSftTurns[cid] || 0) + m.trainableTurns;
+            tagSftTokens[cid] = (tagSftTokens[cid] || 0) + m.effectiveTokens;
+          }
           hit = true;
         }
       });
-      if (hit) itemCount++;
+      if (hit) {
+        itemCount++;
+        if (isSft) {
+          sftTurns += m.trainableTurns;
+          sftTokens += m.effectiveTokens;
+        }
+      }
     });
-    return { group: g, mentions, itemCount };
+    return { group: g, mentions, itemCount, sftTurns, sftTokens };
   });
 
   const totalMentions = groupStats.reduce((s, x) => s + x.mentions, 0);
-  const gStat = groupStats.find(x => x.group.code === 'G');
-  const intelCount = tagCounts['G:Intellectual'] || 0;
-  const intelPct = gStat && gStat.mentions > 0 ? Math.round((intelCount / gStat.mentions) * 100) : 0;
+  const pct1 = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
+  const intelTok = tagSftTokens['G:Intellectual'] || 0;
+  const adultTok = tagSftTokens['G:Adult'] || 0;
+  const intelTokenPct = pct1(intelTok, sftTotalTokens);
+  const adultTokenPct = pct1(adultTok, sftTotalTokens);
+  const adultOver = adultTokenPct > 20;
 
   // Top summary strip
-  document.getElementById('brandCount').textContent = `${state.items.length} 条语料`;
+  document.getElementById('brandCount').textContent = `${state.items.length} 条对话 · ${totalTrainableTurns} 训练轮`;
   document.getElementById('ratioSummaryText').innerHTML = `
-    <span>Ready（就绪）<strong>${ready.length}</strong></span>
+    <span>Ready <strong>${ready.length}</strong></span>
     <span class="sep">·</span>
-    <span>SFT <strong>${sftReady.length}</strong></span>
+    <span>SFT <strong>${sftReady.length} 条 / ${sftTrainableTurns} 轮</strong> <span style="opacity:.75;">(~${formatTokens(sftTotalTokens)} tok)</span></span>
     <span class="sep">·</span>
     <span>Preference <strong>${prefPairTotal} 对</strong></span>
     <span class="sep">·</span>
-    <span>G. Intellectual <strong>${intelPct}%</strong></span>
+    <span>深度 <strong>${intelTokenPct}%</strong></span>
+    <span class="sep">·</span>
+    <span>成人 <strong style="${adultOver ? 'color:var(--rejected);' : ''}">${adultTokenPct}%</strong></span>
     ${incomplete + draft > 0 ? `<span class="sep">·</span><span>待完善/草稿 <strong>${incomplete + draft}</strong></span>` : ''}
   `;
   document.getElementById('ratioCaret').textContent = ui.ratioOpen ? '收起配比 ▴' : '展开配比 ▾';
@@ -1618,44 +1800,49 @@ function renderRatio() {
   if (!drillCode) {
     rightPanelHtml = `
       <div class="ratio-section-title">
-        <span>Category（A–H）总占比 · 点击下钻二级标签</span>
-        <span style="font-family:var(--mono);font-size:10.5px;">${totalMentions} 次标注</span>
+        <span>Category（A–H）有效 Token 覆盖 · 点击下钻二级</span>
+        <span style="font-family:var(--mono);font-size:10.5px;">SFT ~${formatTokens(sftTotalTokens)} tok · ${totalMentions} 次标注</span>
       </div>
       ${drillNavHtml}
-      ${groupStats.map(({ group, mentions, itemCount }) => {
-        const pct = totalMentions ? Math.round((mentions / totalMentions) * 100) : 0;
-        const fillCls = group.code === 'G' ? 'green' : (pct > 35 ? 'warn' : '');
+      ${groupStats.map(({ group, mentions, itemCount, sftTurns, sftTokens }) => {
+        const tokPct = pct1(sftTokens, sftTotalTokens);
+        const barW = sftTotalTokens > 0 ? Math.min(100, tokPct) : (totalMentions ? Math.round((mentions / totalMentions) * 100) : 0);
+        const fillCls = group.code === 'G' ? 'green' : '';
         return `
-          <div class="bar-row clickable" onclick="setRatioDrill('${group.code}')" title="点击查看 ${esc(group.label)} 内部二级标签占比">
+          <div class="bar-row clickable" onclick="setRatioDrill('${group.code}')" title="点击查看 ${esc(group.label)} 内部二级标签有效 Token 占比">
             <div class="bar-head">
               <span class="bar-label">${esc(group.label)}</span>
-              <span class="bar-val">${mentions} 次 (${itemCount} 条) · ${pct}% ›</span>
+              <span class="bar-val">${itemCount} 条 · ${sftTurns} 轮 · ~${formatTokens(sftTokens)} · ${tokPct}% ›</span>
             </div>
-            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
+            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${barW}%"></div></div>
           </div>`;
       }).join('')}
     `;
   } else {
     const activeStat = groupStats.find(x => x.group.code === drillCode);
     const activeGroup = activeStat.group;
-    const gm = activeStat.mentions;
     rightPanelHtml = `
       <div class="ratio-section-title">
-        <span>${esc(activeGroup.label)} · 二级占比</span>
-        <span style="font-family:var(--mono);font-size:10.5px;">${gm} 次标注</span>
+        <span>${esc(activeGroup.label)} · 有效 Token 占比（分母 = SFT 总有效 Token，不被多标签稀释）</span>
+        <span style="font-family:var(--mono);font-size:10.5px;">~${formatTokens(sftTotalTokens)} tok</span>
       </div>
       ${drillNavHtml}
       ${activeGroup.tags.map(t => {
         const cnt = tagCounts[t.id] || 0;
-        const pct = gm ? Math.round((cnt / gm) * 100) : 0;
-        const fillCls = t.id === 'G:Intellectual' ? 'green' : (pct > 45 ? 'warn' : '');
+        const tTurns = tagSftTurns[t.id] || 0;
+        const tTok = tagSftTokens[t.id] || 0;
+        const tokPct = pct1(tTok, sftTotalTokens);
+        const barW = Math.min(100, tokPct);
+        let fillCls = '';
+        if (t.id === 'G:Intellectual') fillCls = 'green';
+        else if (t.id === 'G:Adult' && tokPct > 20) fillCls = 'warn';
         return `
           <div class="bar-row clickable" onclick="jumpToTagFilter('${esc(t.id)}')" title="点击筛选带有此标签的语料">
             <div class="bar-head">
               <span class="bar-label">${esc(t.label)}</span>
-              <span class="bar-val">${cnt} · ${pct}% ›</span>
+              <span class="bar-val">${cnt} 条 · ${tTurns} 轮 · ~${formatTokens(tTok)} · ${tokPct}% ›</span>
             </div>
-            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
+            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${barW}%"></div></div>
           </div>`;
       }).join('')}
     `;
@@ -1671,7 +1858,7 @@ function renderRatio() {
         <div class="bar-row">
           <div class="bar-head">
             <span class="bar-label">SFT（监督微调 / 正面示范）</span>
-            <span class="bar-val">${sftReady.length} / 300–500 条</span>
+            <span class="bar-val">${sftReady.length} / 300–500 条 · 导出 ${sftTrainableTurns} 样本 (~${formatTokens(sftTotalTokens)} tok)</span>
           </div>
           <div class="bar-track"><div class="bar-fill green" style="width:${Math.max(sftGoalPct, sftReady.length ? 3 : 0)}%"></div></div>
         </div>
@@ -1697,7 +1884,9 @@ function renderRatio() {
           <div class="bar-track"><div class="bar-fill muted" style="width:${ready.length ? Math.round((refReady.length / ready.length) * 100) : 0}%"></div></div>
         </div>
         <div class="g-hint">
-          建议 G. Intellectual（深度讨论）保持在 30%–40%，当前为 <strong>${intelPct}%</strong>（<span class="drill-link" onclick="setRatioDrill('G')">查看 G 类细节</span>）；Preference 重点覆盖不自信反问、机械追问与成人语境用词。
+          有效 Token 配比（仅计 SFT 勾选“参与训练”的回复与思考链，不被多标签稀释）：
+          <strong>G. Intellectual（深度讨论）</strong>建议 30%–40%，当前 <strong>${intelTokenPct}%</strong>；
+          <strong>G. Adult（成人语境）</strong>建议 12%–18%（红线 ≤ 20%），当前 <strong style="${adultOver ? 'color:var(--rejected);' : ''}">${adultTokenPct}%</strong>${adultOver ? '（偏高，注意补日常/深度语料平衡）' : ''}（<span class="drill-link" onclick="setRatioDrill('G')">查看 G 类细节</span>）。
         </div>
       </div>
 
@@ -2048,6 +2237,7 @@ function renderEntryCard(item) {
   const tg = item.target ? TARGET_MAP[item.target] : null;
   const topicName = getTopicName(item.topic_id);
   const turns = item.turns || [];
+  const itemMetrics = calcItemTrainMetrics(item);
   const pairsByTurn = {};
   (item.preference_pairs || []).forEach(p => {
     if (!pairsByTurn[p.turn_index]) pairsByTurn[p.turn_index] = [];
@@ -2117,6 +2307,7 @@ function renderEntryCard(item) {
             <span>${esc(item.source_meta?.model || 'Manual')}</span>
             <span>·</span>
             <span>${turns.length} 轮</span>
+            ${item.training_type === 'SFT' ? `<span>·</span><span title="勾选参与训练的 Assistant 轮数（导出切片条数）及有效训练估算 Token">导出 ${itemMetrics.trainableTurns} 样本${itemMetrics.contextOnlyAssistant ? ` (跳过 ${itemMetrics.contextOnlyAssistant} 轮上下文)` : ''} · ~${formatTokens(itemMetrics.effectiveTokens)} tok</span>` : ''}
             <span class="status-pill ${st.cls}"><span class="status-dot"></span>${esc(st.label)}</span>
           </div>
           <div class="entry-acts">
@@ -2386,15 +2577,26 @@ function renderEditorBody() {
     </div>
   `;
 
+  updateEditorFootStatus();
+}
+
+function updateEditorFootStatus() {
   const foot = document.getElementById('editorFootStatus');
+  if (!foot || !editorDraft) return;
+  const d = editorDraft;
+  const roleErrors = findAlternationErrors(d.turns || []);
   if (roleErrors.size > 0) {
     foot.style.color = 'var(--rejected)';
     foot.textContent = '存在连续同角色轮次，请调整后再保存';
+    return;
+  }
+  foot.style.color = 'var(--dim)';
+  if (d.training_type === 'Preference') {
+    foot.textContent = `已添加 ${(d.preference_pairs || []).length} 个纠错配对`;
   } else {
-    foot.style.color = 'var(--dim)';
-    foot.textContent = d.training_type === 'Preference'
-      ? `已添加 ${(d.preference_pairs || []).length} 个纠错配对`
-      : '收藏阶段允许 Topic / Target / Training 留空';
+    const m = calcItemTrainMetrics(d);
+    const skipNote = m.contextOnlyAssistant > 0 ? ` · ${m.contextOnlyAssistant} 轮仅作上下文` : '';
+    foot.textContent = `导出将切片为 ${m.trainableTurns} 条训练样本${skipNote} · 有效训练 ~${formatTokens(m.effectiveTokens)} tok`;
   }
 }
 
@@ -2455,6 +2657,7 @@ function edToggleTrainable(idx, checked) {
 function edUpdateTurnText(idx, field, val) {
   if (field === 'reasoning') editorDraft.turns[idx].edited_reasoning = val;
   else editorDraft.turns[idx].edited_response = val;
+  updateEditorFootStatus();
 }
 function edRestoreRaw(idx, field) {
   if (field === 'reasoning') editorDraft.turns[idx].edited_reasoning = editorDraft.turns[idx].raw_reasoning;
@@ -2680,23 +2883,60 @@ function closeExportModal() {
   document.body.style.overflow = '';
 }
 
-function formatAssistantOutput(reasoning, response, includeThinking, emptyThink = false) {
+function formatAssistantOutput(reasoning, response, includeThinking, emptyThink = false, doCleanWraps = true) {
   const body = (response || '').trim();
-  if (!includeThinking) return body;
-  if (emptyThink) return `<think>\n\n</think>\n${body}`;
-  const r = (reasoning || '').trim();
-  if (r) return `<think>\n${r}\n</think>\n${body}`;
-  return body;
+  if (!includeThinking) return { value: body, fixed: 0 };
+  if (emptyThink) return { value: `<think>\n\n</think>\n${body}`, fixed: 0 };
+  let r = (reasoning || '').trim();
+  let fixed = 0;
+  if (r && doCleanWraps) {
+    const res = cleanHardWraps(r);
+    r = res.text.trim();
+    fixed = res.fixed;
+  }
+  if (r) return { value: `<think>\n${r}\n</think>\n${body}`, fixed };
+  return { value: body, fixed };
+}
+
+function applySlidingWindow(systemText, conv, maxContextTokens, reserveTail = 2, extraTokens = 0) {
+  if (!maxContextTokens || maxContextTokens <= 0 || conv.length <= reserveTail) {
+    return { conv, dropped: 0 };
+  }
+  const sysTok = estimateTokens(systemText);
+  const msgToks = conv.map(m => estimateTokens(m.value || '') + 4);
+  let total = sysTok + msgToks.reduce((a, b) => a + b, 0) + extraTokens;
+  let start = 0;
+
+  while (total > maxContextTokens && (conv.length - start) > reserveTail) {
+    const remaining = conv.length - start;
+    if (conv[start].from === 'human' && remaining - 2 >= reserveTail && conv[start + 1].from === 'gpt') {
+      total -= msgToks[start] + msgToks[start + 1];
+      start += 2;
+    } else if (conv[start].from !== 'human' && remaining - 1 >= reserveTail) {
+      total -= msgToks[start];
+      start += 1;
+    } else {
+      break;
+    }
+  }
+  while (start < conv.length - reserveTail && conv[start].from !== 'human') {
+    start += 1;
+  }
+  return { conv: conv.slice(start), dropped: start };
 }
 
 function buildExportBundle() {
-  const { mode, includeThinking, responseOnlyStrategy, promptId } = exportConfig;
+  const { mode, includeThinking, responseOnlyStrategy, stripHistoryThinking, maxContextTokens, cleanHardWraps: doCleanWraps, promptId } = exportConfig;
   const promptObj = state.system_prompts.find(p => p.id === promptId) || state.system_prompts[0];
   const systemText = promptObj ? promptObj.content : '';
   const candidates = state.items.filter(x => x.status === 'ready' && x.training_type === mode);
   const errors = [];
   const samples = [];
   let skippedCount = 0;
+  let trimmedSamples = 0;
+  let trimmedMessages = 0;
+  let cleanedWraps = 0;
+  let effectiveTrainTokens = 0;
 
   candidates.forEach(item => {
     const turns = item.turns || [];
@@ -2737,13 +2977,30 @@ function buildExportBundle() {
         }
       }
       trainableIndices.forEach(endIdx => {
-        const conv = turns.slice(0, endIdx + 1).map(t => ({
-          from: t.role === 'user' ? 'human' : 'gpt',
-          value: t.role === 'assistant'
-            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking, useEmptyThink)
-            : t.edited_response.trim()
-        }));
-        samples.push({ system: systemText, conversations: conv });
+        const conv = turns.slice(0, endIdx + 1).map((t, pos) => {
+          if (t.role === 'user') return { from: 'human', value: t.edited_response.trim() };
+          const isTarget = pos === endIdx;
+          const histIncludeThink = (isTarget || !stripHistoryThinking) ? includeThinking : false;
+          const formatted = formatAssistantOutput(
+            t.edited_reasoning,
+            t.edited_response,
+            histIncludeThink,
+            histIncludeThink ? useEmptyThink : false,
+            doCleanWraps
+          );
+          if (isTarget) {
+            cleanedWraps += formatted.fixed;
+            effectiveTrainTokens += estimateTokens(formatted.value);
+          }
+          return { from: 'gpt', value: formatted.value };
+        });
+        const reserveTail = (conv.length >= 2 && conv[conv.length - 2].from === 'human') ? 2 : 1;
+        const win = applySlidingWindow(systemText, conv, maxContextTokens, reserveTail);
+        if (win.dropped > 0) {
+          trimmedSamples++;
+          trimmedMessages += win.dropped;
+        }
+        samples.push({ system: systemText, conversations: win.conv });
       });
     } else if (mode === 'Preference') {
       const pairs = item.preference_pairs || [];
@@ -2766,29 +3023,57 @@ function buildExportBundle() {
           errors.push({ itemId: item.id, title: item.title, reason: `开启思考链导出，但配对 #${pi + 1} 对应轮次缺失思考文本` });
           return;
         }
-        const rejFull = formatAssistantOutput(rejThink, rejBody, includeThinking, useEmptyThink);
-        const choFull = formatAssistantOutput(choThink, choBody, includeThinking, useEmptyThink);
-        if (rejFull === choFull) {
+        const rejFmt = formatAssistantOutput(rejThink, rejBody, includeThinking, useEmptyThink, doCleanWraps);
+        const choFmt = formatAssistantOutput(choThink, choBody, includeThinking, useEmptyThink, doCleanWraps);
+        cleanedWraps += rejFmt.fixed + choFmt.fixed;
+        if (rejFmt.value === choFmt.value) {
           errors.push({ itemId: item.id, title: item.title, reason: `配对 #${pi + 1} 的 Chosen 与 Rejected 完全相同` });
           return;
         }
-        const history = turns.slice(0, p.turn_index).map(t => ({
-          from: t.role === 'user' ? 'human' : 'gpt',
-          value: t.role === 'assistant'
-            ? formatAssistantOutput(t.edited_reasoning, t.edited_response, includeThinking, useEmptyThink)
-            : t.edited_response.trim()
-        }));
+        const histIncludeThink = includeThinking && !stripHistoryThinking;
+        const history = turns.slice(0, p.turn_index).map(t => {
+          if (t.role === 'user') return { from: 'human', value: t.edited_response.trim() };
+          const fmt = formatAssistantOutput(
+            t.edited_reasoning,
+            t.edited_response,
+            histIncludeThink,
+            histIncludeThink ? useEmptyThink : false,
+            doCleanWraps
+          );
+          return { from: 'gpt', value: fmt.value };
+        });
+        const extraTok = Math.max(estimateTokens(choFmt.value), estimateTokens(rejFmt.value));
+        effectiveTrainTokens += estimateTokens(choFmt.value);
+        const win = applySlidingWindow(systemText, history, maxContextTokens, 1, extraTok);
+        if (win.dropped > 0) {
+          trimmedSamples++;
+          trimmedMessages += win.dropped;
+        }
         samples.push({
           system: systemText,
-          conversations: history,
-          chosen: { from: 'gpt', value: choFull },
-          rejected: { from: 'gpt', value: rejFull }
+          conversations: win.conv,
+          chosen: { from: 'gpt', value: choFmt.value },
+          rejected: { from: 'gpt', value: rejFmt.value }
         });
       });
     }
   });
 
-  return { candidatesCount: candidates.length, skippedCount, errors, samples };
+  return {
+    candidatesCount: candidates.length,
+    skippedCount,
+    errors,
+    samples,
+    meta: {
+      trimmed_samples: trimmedSamples,
+      trimmed_messages: trimmedMessages,
+      cleaned_wraps: cleanedWraps,
+      effective_train_tokens: effectiveTrainTokens,
+      strip_history_thinking: stripHistoryThinking,
+      max_context_tokens: maxContextTokens,
+      clean_hard_wraps: doCleanWraps
+    }
+  };
 }
 
 function renderExportBody() {
@@ -2796,7 +3081,7 @@ function renderExportBody() {
 
   let resultHtml = '';
   if (lastExportResult) {
-    const { candidatesCount, skippedCount = 0, errors, samples } = lastExportResult;
+    const { candidatesCount, skippedCount = 0, errors, samples, meta = {} } = lastExportResult;
     if (errors.length > 0) {
       resultHtml = `
         <div class="alert-box alert-err">
@@ -2813,9 +3098,14 @@ function renderExportBody() {
       resultHtml = `<div class="alert-box alert-err">没有符合条件的 Ready（就绪）语料可供导出${skippedCount ? `（已按策略跳过 ${skippedCount} 条 Response 语料）` : ''}。</div>`;
     } else {
       const preview = JSON.stringify(samples.slice(0, 2), null, 2);
+      const extras = [];
+      if (meta.effective_train_tokens) extras.push(`有效训练约 ${formatTokens(meta.effective_train_tokens)} tok`);
+      if (meta.cleaned_wraps > 0) extras.push(`已修复 ${meta.cleaned_wraps} 处硬换行`);
+      if (meta.trimmed_samples > 0) extras.push(`窗口保护裁剪 ${meta.trimmed_samples} 条样本（共 ${meta.trimmed_messages} 条早期消息）`);
       resultHtml = `
         <div class="alert-box alert-ok" style="margin-bottom:10px;">
-          自检通过：${candidatesCount} 条 Ready 语料${skippedCount ? `（跳过 ${skippedCount} 条仅最终回答）` : ''}已切片生成 <strong>${samples.length} 条</strong> LLaMA-Factory 标准样本（${exportConfig.mode === 'SFT' ? 'ShareGPT 多轮切片 · 配合 mask_history' : 'DPO / ORPO 偏好配对'}）。
+          自检通过：${candidatesCount} 条 Ready 语料${skippedCount ? `（跳过 ${skippedCount} 条仅最终回答）` : ''}已切片生成 <strong>${samples.length} 条</strong> LLaMA-Factory 标准样本（${exportConfig.mode === 'SFT' ? 'ShareGPT 多轮切片 · 训练时务必开启 mask_history=True' : 'DPO / ORPO 偏好配对'}）。
+          ${extras.length ? `<div style="margin-top:5px;font-family:var(--mono);font-size:11px;opacity:.9;">${extras.join(' · ')}</div>` : ''}
         </div>
         <div class="ed-label"><span>样本预览（前 2 条）</span></div>
         <pre class="json-preview">${esc(preview)}</pre>
@@ -2834,12 +3124,12 @@ function renderExportBody() {
           Preference（偏好训练 · DPO / ORPO）
         </button>
       </div>
-      <label class="switch-inline">
+      <label class="switch-inline" style="margin-bottom:8px;">
         <input type="checkbox" ${exportConfig.includeThinking ? 'checked' : ''} onchange="exportConfig.includeThinking=this.checked;lastExportResult=null;renderExportBody()">
         <span>包含 Reasoning（思考文本），导出时自动包裹 <code>&lt;think&gt;...&lt;/think&gt;</code>（关闭则全部剥离思考链）</span>
       </label>
       ${exportConfig.includeThinking ? `
-        <div style="margin-top:11px;padding:9px 11px;border-radius:6px;background:var(--bg-elev);border:1px solid var(--border);">
+        <div style="margin-top:8px;margin-bottom:10px;padding:9px 11px;border-radius:6px;background:var(--bg-elev);border:1px solid var(--border);">
           <div class="sub-label" style="margin:0 0 6px;">遇到 <strong>Target = Response（最终回答）</strong> 语料时的处理方式：</div>
           <div class="seg-group">
             <button class="seg-btn ${exportConfig.responseOnlyStrategy === 'empty_think' ? 'active' : ''}" onclick="exportConfig.responseOnlyStrategy='empty_think';lastExportResult=null;renderExportBody()">
@@ -2851,6 +3141,22 @@ function renderExportBody() {
           </div>
         </div>
       ` : ''}
+      <div style="margin-top:8px;padding:10px 12px;border-radius:6px;background:var(--bg-elev);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+        <div class="sub-label" style="margin:0;">多轮清洗与上下文窗口保护（LLaMA-Factory 推荐全部开启）</div>
+        <label class="switch-inline">
+          <input type="checkbox" ${exportConfig.stripHistoryThinking ? 'checked' : ''} onchange="exportConfig.stripHistoryThinking=this.checked;lastExportResult=null;renderExportBody()">
+          <span>历史轮次剥离 <code>&lt;think&gt;</code>（仅保留最后目标轮次思考链，省一半窗口且对齐线上多轮推理）</span>
+        </label>
+        <label class="switch-inline">
+          <input type="checkbox" ${exportConfig.cleanHardWraps ? 'checked' : ''} onchange="exportConfig.cleanHardWraps=this.checked;lastExportResult=null;renderExportBody()">
+          <span>自动修复思考链中的固定列宽硬换行（如 <code>E\\nrik</code>、<code>很认\\n真</code>，保留正常分段与列表）</span>
+        </label>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-family:var(--sans);font-size:12px;color:var(--dim);">
+          <span>滑动窗口上下文上限（估算 Token，0 为不裁剪）：</span>
+          <input class="field" type="number" min="0" max="32768" step="256" style="width:96px;padding:4px 8px;font-family:var(--mono);" value="${exportConfig.maxContextTokens}" onchange="exportConfig.maxContextTokens=Math.max(0,parseInt(this.value,10)||0);lastExportResult=null;">
+          <span style="font-size:11px;color:var(--muted);">超限时从最早历史成对裁剪，死保最后一轮完整</span>
+        </div>
+      </div>
     </div>
 
     <div class="ed-section">
@@ -2903,6 +3209,9 @@ async function runExportPreview() {
           mode: exportConfig.mode,
           include_thinking: exportConfig.includeThinking,
           response_only_strategy: exportConfig.responseOnlyStrategy,
+          strip_history_thinking: exportConfig.stripHistoryThinking,
+          max_context_tokens: exportConfig.maxContextTokens,
+          clean_hard_wraps: exportConfig.cleanHardWraps,
           prompt_id: exportConfig.promptId,
           download: false
         })
@@ -2911,7 +3220,8 @@ async function runExportPreview() {
         candidatesCount: res.candidates_count,
         skippedCount: res.skipped_count || 0,
         errors: (res.errors || []).map(e => ({ itemId: e.item_id, title: e.title, reason: e.reason })),
-        samples: res.samples || []
+        samples: res.samples || [],
+        meta: res.meta || {}
       };
       renderExportBody();
     } catch (e) {

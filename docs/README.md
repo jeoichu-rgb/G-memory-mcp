@@ -23,6 +23,7 @@
 | `api-session-scheduler.md` | API Session 的双层绑定、50 分钟保活调度、缓存 miss 熔断与踩坑约束 |
 | `emotion-residue-system.md` | 情绪残留系统框架：驱力反复达标产生残留，残留反过来耦合驱力。是渴望系统的延伸（原名 `pulse.md`，2026-07-19 改名） |
 | `记忆工程说明.md` | 2026-07-10 记忆分流工程总图：做了什么、代码在哪、怎么生效、哪些还没验证 |
+| `imprint-system.md` | Imprint 语料库与 Qwen3.8 27B LoRA 微调指南：参考教程原文、ShareGPT+`mask_history` 修正方案与超参对照 |
 
 ## 🔧 运维与踩坑记录
 

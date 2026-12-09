@@ -11,7 +11,9 @@ Persistent DB path resolution (no extra Coolify volume needed):
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -328,8 +330,134 @@ class ExportRequest(BaseModel):
     mode: str = "SFT"  # SFT | Preference
     include_thinking: bool = True
     response_only_strategy: str = "empty_think"  # empty_think | skip
+    strip_history_thinking: bool = True
+    max_context_tokens: int = 3500  # 0 = disable sliding window trim
+    clean_hard_wraps: bool = True
     prompt_id: str = "sp_persona"
     download: bool = False
+
+
+# ══════════════════════════════════════════════
+# TOKEN ESTIMATION & TEXT HYGIENE HELPERS
+# ══════════════════════════════════════════════
+_RE_CJK = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
+_RE_ASCII_WORD = re.compile(r"[A-Za-z0-9_]+")
+_RE_LIST_OR_HEADING = re.compile(r"^\s*(?:[-*•·>]|#+|\d+[.)、])\s*")
+_RE_SENTENCE_END = re.compile(r"[。！？!?…；;：:][\"'”’）)】》」』]*\s*$")
+_RE_TRAIL_ALPHA = re.compile(r"([A-Za-z]+)$")
+_RE_LEAD_ALPHA = re.compile(r"^([A-Za-z]+)")
+
+
+def estimate_tokens(text: str) -> int:
+    """Fast deterministic token estimator tuned for mixed ZH/EN (Qwen tokenizer).
+    Kept 100% aligned with frontend imprint.html estimateTokens().
+    """
+    if not text:
+        return 0
+    s = str(text)
+    cjk_count = len(_RE_CJK.findall(s))
+    no_cjk = _RE_CJK.sub(" ", s)
+    word_tokens = 0.0
+    for m in _RE_ASCII_WORD.finditer(no_cjk):
+        wlen = len(m.group(0))
+        word_tokens += max(1.0, wlen / 3.5)
+    rest = _RE_ASCII_WORD.sub("", no_cjk)
+    other_non_ws = sum(1 for ch in rest if not ch.isspace())
+    est = cjk_count * 1.0 + word_tokens + other_non_ws * 0.5
+    return max(1, int(round(est))) if s.strip() else 0
+
+
+def _display_width(line: str) -> int:
+    width = 0
+    for ch in line:
+        code = ord(ch)
+        if (
+            0x3000 <= code <= 0x303F
+            or 0x3400 <= code <= 0x4DBF
+            or 0x4E00 <= code <= 0x9FFF
+            or 0xF900 <= code <= 0xFAFF
+            or 0xFF00 <= code <= 0xFFEF
+        ):
+            width += 2
+        else:
+            width += 1
+    return width
+
+
+def clean_hard_wraps(text: str) -> Tuple[str, int]:
+    """Repair fixed-column hard line wraps (e.g. '是E\\nrik。', '很认\\n真')
+    inside paragraphs while preserving blank-line paragraphs, list items,
+    headings, and short intentional line breaks.
+    """
+    if not text:
+        return "", 0
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = re.split(r"(\n{2,})", normalized)
+    fixed_count = 0
+    out_parts: List[str] = []
+
+    for part in paragraphs:
+        if not part or part.startswith("\n\n"):
+            out_parts.append(part)
+            continue
+        lines = part.split("\n")
+        if len(lines) <= 1:
+            out_parts.append(part)
+            continue
+
+        merged: List[str] = [lines[0]]
+        for nxt in lines[1:]:
+            prev = merged[-1]
+            prev_stripped = prev.rstrip()
+            nxt_stripped = nxt.lstrip()
+
+            if not prev_stripped or not nxt_stripped:
+                merged.append(nxt)
+                continue
+            if _RE_LIST_OR_HEADING.match(nxt_stripped):
+                merged.append(nxt)
+                continue
+            if _RE_SENTENCE_END.search(prev_stripped):
+                merged.append(nxt)
+                continue
+
+            has_cjk = bool(_RE_CJK.search(prev_stripped))
+            width = _display_width(prev_stripped)
+            threshold = 56 if has_cjk else 60
+
+            if width >= threshold:
+                m_prev = _RE_TRAIL_ALPHA.search(prev_stripped)
+                m_nxt = _RE_LEAD_ALPHA.match(nxt_stripped)
+                if m_prev and m_nxt:
+                    # In CJK fixed-width wraps, split words like 'E\nrik' join without space;
+                    # two full English words (>= 3 chars each) join with a single space.
+                    if has_cjk and (len(m_prev.group(1)) <= 2 or len(m_nxt.group(1)) <= 3):
+                        merged[-1] = prev_stripped + nxt_stripped
+                    else:
+                        merged[-1] = prev_stripped + " " + nxt_stripped
+                elif has_cjk:
+                    merged[-1] = prev_stripped + nxt_stripped
+                else:
+                    merged[-1] = prev_stripped + " " + nxt_stripped
+                fixed_count += 1
+            else:
+                merged.append(nxt)
+
+        out_parts.append("\n".join(merged))
+
+    return "".join(out_parts), fixed_count
+
+
+def _effective_turn_tokens(turn: Dict[str, Any], target: str) -> int:
+    """Estimate effective trainable assistant tokens for a single assistant turn."""
+    resp = (turn.get("edited_response") or turn.get("raw_response") or "").strip()
+    if target == "Response":
+        return estimate_tokens(resp)
+    reason_raw = (turn.get("edited_reasoning") or turn.get("raw_reasoning") or "").strip()
+    reason_clean, _ = clean_hard_wraps(reason_raw)
+    if reason_clean:
+        return estimate_tokens(reason_clean) + estimate_tokens(resp) + 6
+    return estimate_tokens(resp)
 
 
 # ══════════════════════════════════════════════
@@ -471,44 +599,62 @@ def list_prompts(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 
 def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
     all_rows = conn.execute("SELECT * FROM imprint_items").fetchall()
-    total_items = len(all_rows)
-    draft_count = sum(1 for r in all_rows if r["status"] == "draft")
-    incomplete_count = sum(1 for r in all_rows if r["status"] == "incomplete")
-    ready_rows = [r for r in all_rows if r["status"] == "ready"]
-    ready_total = len(ready_rows)
+    all_items = _hydrate_items(conn, all_rows)
+    total_items = len(all_items)
+    draft_count = sum(1 for r in all_items if r["status"] == "draft")
+    incomplete_count = sum(1 for r in all_items if r["status"] == "incomplete")
+    ready_items = [r for r in all_items if r["status"] == "ready"]
+    ready_total = len(ready_items)
 
     training_counts = {"SFT": 0, "Preference": 0, "Evaluation": 0, "Reference": 0, "unassigned": 0}
-    ready_pref_ids = []
-    for r in ready_rows:
-        tt = r["training_type"] or ""
+    pref_pair_total = 0
+    total_trainable_turns = 0
+    sft_trainable_turns = 0
+    sft_effective_tokens = 0
+
+    for it in all_items:
+        turns = it.get("turns") or []
+        t_turns = [t for t in turns if t["role"] == "assistant" and t["is_trainable"]]
+        total_trainable_turns += len(t_turns)
+
+    # Count per-tag and per-group across Ready items + SFT effective turns/tokens
+    tag_counts: Dict[str, int] = {}
+    tag_sft_turns: Dict[str, int] = {}
+    tag_sft_tokens: Dict[str, int] = {}
+    group_tag_mentions: Dict[str, int] = {g["code"]: 0 for g in CATEGORY_GROUPS}
+    group_item_coverage: Dict[str, int] = {g["code"]: 0 for g in CATEGORY_GROUPS}
+    group_sft_turns: Dict[str, int] = {g["code"]: 0 for g in CATEGORY_GROUPS}
+    group_sft_tokens: Dict[str, int] = {g["code"]: 0 for g in CATEGORY_GROUPS}
+
+    for it in ready_items:
+        tt = it["training_type"] or ""
         if tt in training_counts:
             training_counts[tt] += 1
         else:
             training_counts["unassigned"] += 1
         if tt == "Preference":
-            ready_pref_ids.append(r["id"])
+            pref_pair_total += len(it.get("preference_pairs") or [])
 
-    pref_pair_total = 0
-    if ready_pref_ids:
-        ph = ",".join("?" for _ in ready_pref_ids)
-        pref_pair_total = conn.execute(
-            f"SELECT COUNT(*) FROM preference_pairs WHERE item_id IN ({ph})",
-            ready_pref_ids,
-        ).fetchone()[0]
+        item_sft_turns = 0
+        item_sft_tokens = 0
+        if tt == "SFT":
+            target = it.get("target") or ""
+            for t in it.get("turns") or []:
+                if t["role"] == "assistant" and t["is_trainable"]:
+                    item_sft_turns += 1
+                    item_sft_tokens += _effective_turn_tokens(t, target)
+            sft_trainable_turns += item_sft_turns
+            sft_effective_tokens += item_sft_tokens
 
-    # Count per-tag and per-group across Ready items
-    tag_counts: Dict[str, int] = {}
-    group_tag_mentions: Dict[str, int] = {g["code"]: 0 for g in CATEGORY_GROUPS}
-    group_item_coverage: Dict[str, int] = {g["code"]: 0 for g in CATEGORY_GROUPS}
-
-    for r in ready_rows:
-        try:
-            cats = json.loads(r["categories"] or "[]")
-        except Exception:
-            cats = []
+        cats = it.get("categories") or []
         seen_groups = set()
+        seen_tags = set()
         for cid in cats:
             tag_counts[cid] = tag_counts.get(cid, 0) + 1
+            if tt == "SFT" and cid not in seen_tags:
+                seen_tags.add(cid)
+                tag_sft_turns[cid] = tag_sft_turns.get(cid, 0) + item_sft_turns
+                tag_sft_tokens[cid] = tag_sft_tokens.get(cid, 0) + item_sft_tokens
             if ":" in cid:
                 code = cid.split(":", 1)[0]
                 if code in group_tag_mentions:
@@ -516,6 +662,9 @@ def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
                     seen_groups.add(code)
         for code in seen_groups:
             group_item_coverage[code] += 1
+            if tt == "SFT":
+                group_sft_turns[code] += item_sft_turns
+                group_sft_tokens[code] += item_sft_tokens
 
     total_mentions = sum(group_tag_mentions.values())
     groups_stats = []
@@ -525,10 +674,15 @@ def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
         gc = group_item_coverage[code]
         share_pct = round((gm / total_mentions) * 100) if total_mentions > 0 else 0
         coverage_pct = round((gc / ready_total) * 100) if ready_total > 0 else 0
+        g_tok = group_sft_tokens[code]
+        g_tok_pct = round((g_tok / sft_effective_tokens) * 100, 1) if sft_effective_tokens > 0 else 0.0
         sub_stats = []
         for t in g["tags"]:
             cnt = tag_counts.get(t["id"], 0)
             inner_pct = round((cnt / gm) * 100) if gm > 0 else 0
+            st_turns = tag_sft_turns.get(t["id"], 0)
+            st_tok = tag_sft_tokens.get(t["id"], 0)
+            tok_pct = round((st_tok / sft_effective_tokens) * 100, 1) if sft_effective_tokens > 0 else 0.0
             sub_stats.append(
                 {
                     "id": t["id"],
@@ -537,6 +691,9 @@ def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
                     "label": f"{t['en']}（{t['zh']}）",
                     "count": cnt,
                     "pct": inner_pct,
+                    "sft_turns": st_turns,
+                    "sft_tokens": st_tok,
+                    "token_pct": tok_pct,
                 }
             )
         groups_stats.append(
@@ -549,16 +706,29 @@ def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
                 "item_count": gc,
                 "share_pct": share_pct,
                 "coverage_pct": coverage_pct,
+                "sft_turns": group_sft_turns[code],
+                "sft_tokens": g_tok,
+                "token_pct": g_tok_pct,
                 "tags": sub_stats,
             }
         )
 
     g_block = next((x for x in groups_stats if x["code"] == "G"), None)
     intel_pct = 0
+    intel_token_pct = 0.0
+    adult_token_pct = 0.0
+    intel_turns = 0
+    adult_turns = 0
     if g_block:
         intel_entry = next((t for t in g_block["tags"] if t["id"] == "G:Intellectual"), None)
         if intel_entry:
             intel_pct = intel_entry["pct"]
+            intel_token_pct = intel_entry["token_pct"]
+            intel_turns = intel_entry["sft_turns"]
+        adult_entry = next((t for t in g_block["tags"] if t["id"] == "G:Adult"), None)
+        if adult_entry:
+            adult_token_pct = adult_entry["token_pct"]
+            adult_turns = adult_entry["sft_turns"]
 
     return {
         "total_items": total_items,
@@ -567,8 +737,15 @@ def compute_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
         "incomplete_count": incomplete_count,
         "training": training_counts,
         "preference_pair_total": pref_pair_total,
+        "total_trainable_turns": total_trainable_turns,
+        "sft_trainable_turns": sft_trainable_turns,
+        "sft_effective_tokens": sft_effective_tokens,
         "total_tag_mentions": total_mentions,
         "g_intellectual_pct": intel_pct,
+        "g_intellectual_token_pct": intel_token_pct,
+        "g_intellectual_turns": intel_turns,
+        "g_adult_token_pct": adult_token_pct,
+        "g_adult_turns": adult_turns,
         "groups": groups_stats,
     }
 
@@ -581,16 +758,64 @@ def _format_assistant_value(
     response: str,
     include_thinking: bool,
     empty_think: bool = False,
-) -> str:
+    do_clean_wraps: bool = True,
+) -> Tuple[str, int]:
     body = (response or "").strip()
     if not include_thinking:
-        return body
+        return body, 0
     if empty_think:
-        return f"<think>\n\n</think>\n{body}"
-    r = (reasoning or "").strip()
-    if r:
-        return f"<think>\n{r}\n</think>\n{body}"
-    return body
+        return f"<think>\n\n</think>\n{body}", 0
+    raw_r = (reasoning or "").strip()
+    fixed = 0
+    if raw_r and do_clean_wraps:
+        raw_r, fixed = clean_hard_wraps(raw_r)
+        raw_r = raw_r.strip()
+    if raw_r:
+        return f"<think>\n{raw_r}\n</think>\n{body}", fixed
+    return body, fixed
+
+
+def _apply_sliding_window(
+    system_text: str,
+    conv: List[Dict[str, str]],
+    max_context_tokens: int,
+    reserve_tail: int = 2,
+    extra_tokens: int = 0,
+) -> Tuple[List[Dict[str, str]], int]:
+    """Trim oldest [human, gpt] turn pairs from the front of `conv` so the
+    estimated total token count stays within `max_context_tokens`, while
+    always preserving the trailing `reserve_tail` messages and keeping the
+    first message as 'human' when possible.
+    Returns (trimmed_conv, dropped_message_count).
+    """
+    if not max_context_tokens or max_context_tokens <= 0 or len(conv) <= reserve_tail:
+        return conv, 0
+
+    sys_tok = estimate_tokens(system_text)
+    msg_toks = [estimate_tokens(m.get("value", "")) + 4 for m in conv]
+    total = sys_tok + sum(msg_toks) + extra_tokens
+    start = 0
+
+    while total > max_context_tokens and (len(conv) - start) > reserve_tail:
+        remaining = len(conv) - start
+        if (
+            conv[start].get("from") == "human"
+            and remaining - 2 >= reserve_tail
+            and conv[start + 1].get("from") == "gpt"
+        ):
+            total -= msg_toks[start] + msg_toks[start + 1]
+            start += 2
+        elif conv[start].get("from") != "human" and remaining - 1 >= reserve_tail:
+            total -= msg_toks[start]
+            start += 1
+        else:
+            break
+
+    # Ensure conversation does not start with an orphan 'gpt' turn after trimming
+    while start < len(conv) - reserve_tail and conv[start].get("from") != "human":
+        start += 1
+
+    return conv[start:], start
 
 
 def build_export_bundle(
@@ -599,7 +824,10 @@ def build_export_bundle(
     include_thinking: bool,
     prompt_id: str,
     response_only_strategy: str = "empty_think",
-) -> Tuple[int, int, List[Dict[str, str]], List[Dict[str, Any]]]:
+    strip_history_thinking: bool = True,
+    max_context_tokens: int = 3500,
+    do_clean_wraps: bool = True,
+) -> Tuple[int, int, List[Dict[str, str]], List[Dict[str, Any]], Dict[str, Any]]:
     if mode not in {"SFT", "Preference"}:
         raise HTTPException(status_code=400, detail="导出用途仅支持 SFT 或 Preference")
     if response_only_strategy not in {"empty_think", "skip"}:
@@ -619,6 +847,10 @@ def build_export_bundle(
     errors: List[Dict[str, str]] = []
     samples: List[Dict[str, Any]] = []
     skipped_count = 0
+    trimmed_samples = 0
+    trimmed_messages = 0
+    cleaned_wraps_total = 0
+    effective_train_tokens = 0
 
     for item in items:
         item_id = item["id"]
@@ -673,25 +905,35 @@ def build_export_bundle(
                     )
                     continue
 
-            # ShareGPT Multi-turn Slicer (1..k slices for LLaMA-Factory mask_history)
+            # ShareGPT Multi-turn Slicer (1..k slices for LLaMA-Factory mask_history=True)
             for end_idx in trainable_indices:
                 conv = []
-                for t in turns[: end_idx + 1]:
+                for pos, t in enumerate(turns[: end_idx + 1]):
                     if t["role"] == "user":
                         conv.append({"from": "human", "value": t["edited_response"].strip()})
                     else:
-                        conv.append(
-                            {
-                                "from": "gpt",
-                                "value": _format_assistant_value(
-                                    t["edited_reasoning"],
-                                    t["edited_response"],
-                                    include_thinking,
-                                    empty_think=use_empty_think,
-                                ),
-                            }
+                        is_target = pos == end_idx
+                        hist_include_think = include_thinking if (is_target or not strip_history_thinking) else False
+                        val, fixed = _format_assistant_value(
+                            t["edited_reasoning"],
+                            t["edited_response"],
+                            hist_include_think,
+                            empty_think=(use_empty_think if hist_include_think else False),
+                            do_clean_wraps=do_clean_wraps,
                         )
-                samples.append({"system": system_text, "conversations": conv})
+                        if is_target:
+                            cleaned_wraps_total += fixed
+                            effective_train_tokens += estimate_tokens(val)
+                        conv.append({"from": "gpt", "value": val})
+
+                reserve_tail = 2 if (len(conv) >= 2 and conv[-2]["from"] == "human") else 1
+                conv_trimmed, dropped = _apply_sliding_window(
+                    system_text, conv, max_context_tokens, reserve_tail=reserve_tail
+                )
+                if dropped > 0:
+                    trimmed_samples += 1
+                    trimmed_messages += dropped
+                samples.append({"system": system_text, "conversations": conv_trimmed})
 
         elif mode == "Preference":
             pairs = item["preference_pairs"]
@@ -727,8 +969,13 @@ def build_export_bundle(
                     )
                     continue
 
-                rej_full = _format_assistant_value(rej_think, rej_body, include_thinking, empty_think=use_empty_think)
-                cho_full = _format_assistant_value(cho_think, cho_body, include_thinking, empty_think=use_empty_think)
+                rej_full, fix_rej = _format_assistant_value(
+                    rej_think, rej_body, include_thinking, empty_think=use_empty_think, do_clean_wraps=do_clean_wraps
+                )
+                cho_full, fix_cho = _format_assistant_value(
+                    cho_think, cho_body, include_thinking, empty_think=use_empty_think, do_clean_wraps=do_clean_wraps
+                )
+                cleaned_wraps_total += fix_rej + fix_cho
                 if rej_full == cho_full:
                     errors.append(
                         {
@@ -740,31 +987,52 @@ def build_export_bundle(
                     continue
 
                 history = []
+                hist_include_think = include_thinking and (not strip_history_thinking)
                 for t in turns[:t_idx]:
                     if t["role"] == "user":
                         history.append({"from": "human", "value": t["edited_response"].strip()})
                     else:
-                        history.append(
-                            {
-                                "from": "gpt",
-                                "value": _format_assistant_value(
-                                    t["edited_reasoning"],
-                                    t["edited_response"],
-                                    include_thinking,
-                                    empty_think=use_empty_think,
-                                ),
-                            }
+                        val, _ = _format_assistant_value(
+                            t["edited_reasoning"],
+                            t["edited_response"],
+                            hist_include_think,
+                            empty_think=(use_empty_think if hist_include_think else False),
+                            do_clean_wraps=do_clean_wraps,
                         )
+                        history.append({"from": "gpt", "value": val})
+
+                extra_tok = max(estimate_tokens(cho_full), estimate_tokens(rej_full))
+                effective_train_tokens += estimate_tokens(cho_full)
+                hist_trimmed, dropped = _apply_sliding_window(
+                    system_text,
+                    history,
+                    max_context_tokens,
+                    reserve_tail=1,
+                    extra_tokens=extra_tok,
+                )
+                if dropped > 0:
+                    trimmed_samples += 1
+                    trimmed_messages += dropped
+
                 samples.append(
                     {
                         "system": system_text,
-                        "conversations": history,
+                        "conversations": hist_trimmed,
                         "chosen": {"from": "gpt", "value": cho_full},
                         "rejected": {"from": "gpt", "value": rej_full},
                     }
                 )
 
-    return len(items), skipped_count, errors, samples
+    export_meta = {
+        "trimmed_samples": trimmed_samples,
+        "trimmed_messages": trimmed_messages,
+        "cleaned_wraps": cleaned_wraps_total,
+        "effective_train_tokens": effective_train_tokens,
+        "strip_history_thinking": strip_history_thinking,
+        "max_context_tokens": max_context_tokens,
+        "clean_hard_wraps": do_clean_wraps,
+    }
+    return len(items), skipped_count, errors, samples, export_meta
 
 
 # ══════════════════════════════════════════════
@@ -1138,12 +1406,15 @@ def api_stats():
 def api_export(req: ExportRequest):
     init_db()
     with get_conn() as conn:
-        candidates_count, skipped_count, errors, samples = build_export_bundle(
+        candidates_count, skipped_count, errors, samples, export_meta = build_export_bundle(
             conn=conn,
             mode=req.mode,
             include_thinking=req.include_thinking,
             prompt_id=req.prompt_id,
             response_only_strategy=req.response_only_strategy,
+            strip_history_thinking=req.strip_history_thinking,
+            max_context_tokens=req.max_context_tokens,
+            do_clean_wraps=req.clean_hard_wraps,
         )
 
     if errors or not samples:
@@ -1156,6 +1427,7 @@ def api_export(req: ExportRequest):
                 "sample_count": len(samples),
                 "errors": errors,
                 "samples": [],
+                "meta": export_meta,
             },
         )
 
@@ -1175,6 +1447,7 @@ def api_export(req: ExportRequest):
         "skipped_count": skipped_count,
         "sample_count": len(samples),
         "errors": [],
+        "meta": export_meta,
         "preview": samples[:3],
         "samples": samples,
     }
