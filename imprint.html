@@ -1469,6 +1469,24 @@ function formatTimeHM(iso) {
   return m ? m[1] : iso.slice(0, 16);
 }
 
+function formatDateTimeShort(iso) {
+  if (!iso) return '--:--';
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/.exec(String(iso));
+  if (m) return `${m[2]}-${m[3]} ${m[4]}`;
+  return formatTimeHM(iso);
+}
+
+function isoToDatetimeInput(iso) {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(String(iso || ''));
+  return m ? `${m[1]}T${m[2]}` : '';
+}
+
+function datetimeInputToIso(val) {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/.exec(String(val || '').trim());
+  if (!m) return '';
+  return `${m[1]}T${m[2]}:${m[3] || '00'}+08:00`;
+}
+
 function nowIso() {
   const d = new Date();
   const pad = n => String(n).padStart(2, '0');
@@ -2244,6 +2262,7 @@ function renderEntryCard(item) {
     pairsByTurn[p.turn_index].push(p);
   });
 
+  const turnTimestamps = Array.isArray(item.source_meta?.turn_timestamps) ? item.source_meta.turn_timestamps : [];
   const turnsHtml = turns.map((t, idx) => {
     const thinkText = (t.edited_reasoning || t.raw_reasoning || '').trim();
     const respText = t.edited_response ?? t.raw_response ?? '';
@@ -2251,13 +2270,14 @@ function renderEntryCard(item) {
     const thinkKey = `${item.id}_${idx}`;
     const thinkOpen = ui.expandedThinks.has(thinkKey);
     const turnPairs = pairsByTurn[idx] || [];
+    const turnTs = turnTimestamps[idx] ? formatDateTimeShort(turnTimestamps[idx]) : '';
 
     return `
       <div class="turn-block ${t.role === 'user' ? 'user-turn' : 'assistant-turn'}">
         <div class="turn-head">
           <span class="turn-role ${t.role}">
             ${t.role === 'user' ? 'User' : 'Assistant'}
-            <span style="color:var(--muted);font-weight:400;">#${idx + 1}</span>
+            <span style="color:var(--muted);font-weight:400;">#${idx + 1}${turnTs ? ` · ${turnTs}` : ''}</span>
           </span>
           <div class="turn-flags">
             ${isEdited ? '<span class="flag-mini edited">已精修</span>' : ''}
@@ -2302,7 +2322,7 @@ function renderEntryCard(item) {
       <div class="entry-head" onclick="toggleCard('${item.id}')">
         <div class="entry-meta-top">
           <div class="entry-meta-left">
-            <span>${formatTimeHM(item.created_at)}</span>
+            <span title="对话生成时间：${esc(item.created_at || '')}${item.source_meta?.imported_at ? ' · 导入时间：' + esc(item.source_meta.imported_at) : ''}">${ui.view === 'date' ? formatTimeHM(item.created_at) : formatDateTimeShort(item.created_at)}</span>
             <span>·</span>
             <span>${esc(item.source_meta?.model || 'Manual')}</span>
             <span>·</span>
@@ -2504,6 +2524,10 @@ function renderEditorBody() {
             ${recentTopics.map(t => `<option value="${t.id}" ${d.topic_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
           </select>
         </div>
+      </div>
+      <div style="margin-top:11px;">
+        <div class="sub-label" style="margin-top:0;">对话日期时间（原消息生成时间 · 决定日历与按日期归档${d.source_meta?.imported_at ? ' · 导入于 ' + esc(formatDateTimeShort(d.source_meta.imported_at)) : ''}）</div>
+        <input class="field field-sans" type="datetime-local" value="${esc(isoToDatetimeInput(d.created_at))}" onchange="const v=datetimeInputToIso(this.value);if(v)editorDraft.created_at=v;">
       </div>
       <div style="margin-top:11px;">
         <div class="sub-label" style="margin-top:0;">Status（就绪状态）</div>

@@ -2163,7 +2163,9 @@ function sendMessage() {
   const msgArea = document.getElementById('messages');
   const row = document.createElement('div');
   row.className = 'msg-row out';
-  const time = formatTime(new Date());
+  const nowDate = new Date();
+  row.dataset.timestamp = _msgIsoCn(nowDate);
+  const time = formatTime(nowDate);
   let imgHtml = '';
   if (pendingImages.length > 0) {
     imgHtml = pendingImages.map(img =>
@@ -2217,12 +2219,20 @@ function sendMessage() {
   btn.disabled = false;
 }
 
+function _msgIsoCn(d) {
+  const dt = d instanceof Date ? d : new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}+08:00`;
+}
+
 function addUserMessage(text) {
   hideEmpty();
   const msgArea = document.getElementById('messages');
   const row = document.createElement('div');
   row.className = 'msg-row out';
-  const time = formatTime(new Date());
+  const nowDate = new Date();
+  row.dataset.timestamp = _msgIsoCn(nowDate);
+  const time = formatTime(nowDate);
   row.innerHTML = `
     <div class="bubble">
       <span class="msg-time">${time}</span>
@@ -2249,7 +2259,9 @@ function ensureAssistantBubble() {
   const msgArea = document.getElementById('messages');
   const row = document.createElement('div');
   row.className = 'msg-row in';
-  const time = formatTime(new Date());
+  const nowDate = new Date();
+  row.dataset.timestamp = _msgIsoCn(nowDate);
+  const time = formatTime(nowDate);
   row.innerHTML = `
     <div class="bubble">
       <div class="msg-meta-blocks"></div>
@@ -2480,6 +2492,9 @@ function renderHistory(messages) {
 
     const row = document.createElement('div');
     const time = msg.time || '';
+    if (msg.timestamp) {
+      row.dataset.timestamp = msg.timestamp;
+    }
 
     // Call record card
     if (msg.call_record) {
@@ -4053,6 +4068,7 @@ function addPebblingMessage(content, source, time) {
   const container = document.getElementById('messages');
   const row = document.createElement('div');
   row.className = 'msg-row in';
+  row.dataset.timestamp = _msgIsoCn(new Date());
   const label = source === 'patrol' ? '巡查' : source === 'pomodoro' ? '番茄钟' : source === 'desire' ? '欲望' : source === 'call_followup' ? '📞 通话后' : '送石头';
   row.innerHTML = `
     <div class="bubble">
@@ -4601,6 +4617,26 @@ connectWS();
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}+08:00`;
   }
 
+  function impNormalizeIso(ts) {
+    if (!ts) return '';
+    const s = String(ts).trim();
+    const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/.exec(s);
+    if (m) {
+      return `${m[1]}T${m[2]}:${m[3] || '00'}+08:00`;
+    }
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}+08:00`;
+    }
+    return '';
+  }
+
+  function impIsoToInput(iso) {
+    const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(String(iso || ''));
+    return m ? `${m[1]}T${m[2]}` : '';
+  }
+
   function impToast(msg) {
     const el = document.getElementById('impToast');
     if (!el) return;
@@ -4887,6 +4923,10 @@ connectWS();
           </div>
         </div>
         <div style="margin-top:9px;">
+          <div class="imp-sub" style="margin-top:0;">对话时间（自动读取选中消息生成时间，用于日历与归档）</div>
+          <input class="imp-field imp-field-sans" type="datetime-local" value="${impEsc(impIsoToInput(d.created_at))}" onchange="window._imp.setMeta('created_at', this.value)">
+        </div>
+        <div style="margin-top:9px;">
           <div class="imp-sub" style="margin-top:0;">Status（就绪状态）</div>
           <div class="imp-seg-group">
             ${IMP_STATUSES.map(s => {
@@ -5004,6 +5044,9 @@ connectWS();
     if (orderedRows.length === 0) return;
 
     const turns = orderedRows.map((row, idx) => extractRowTurn(row, idx));
+    const turnTimestamps = orderedRows.map(row => impNormalizeIso(row.dataset.timestamp || ''));
+    const dialogCreatedAt = turnTimestamps.find(Boolean) || impNowIso();
+    const importedAt = impNowIso();
     const sel = document.getElementById('modelSelect');
     const modelName = sel ? (sel.selectedOptions?.[0]?.textContent?.trim() || sel.value || 'Chat') : 'Chat';
     const firstText = (turns.find(t => t.role === 'user')?.edited_response || turns[0]?.edited_response || '').replace(/\s+/g, ' ').trim();
@@ -5015,15 +5058,17 @@ connectWS();
       source_meta: {
         session_id: (typeof currentSessionId !== 'undefined' && currentSessionId) ? currentSessionId : '',
         model: modelName,
-        origin: turns.length > 1 ? '聊天页多选' : '聊天页单选'
+        origin: turns.length > 1 ? '聊天页多选' : '聊天页单选',
+        imported_at: importedAt,
+        turn_timestamps: turnTimestamps
       },
       topic_id: null,
       categories: [],
       target: '',
       training_type: '',
       status: 'draft',
-      created_at: impNowIso(),
-      updated_at: impNowIso(),
+      created_at: dialogCreatedAt,
+      updated_at: importedAt,
       turns,
       preference_pairs: []
     };
@@ -5102,6 +5147,10 @@ connectWS();
     setMeta(k, v) {
       if (!impDraft) return;
       if (k === 'model') impDraft.source_meta.model = v;
+      else if (k === 'created_at') {
+        const norm = impNormalizeIso(v);
+        if (norm) impDraft.created_at = norm;
+      }
       else impDraft[k] = v;
     },
     setStatus(s) { if (!impDraft) return; impDraft.status = s; renderImpDrawer(); },

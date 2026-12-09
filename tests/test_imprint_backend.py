@@ -170,6 +170,26 @@ class TestImprintBackend(unittest.TestCase):
         self.assertEqual(stats["g_adult_turns"], 1)
         self.assertEqual(stats["g_intellectual_turns"], 1)
 
+    def test_created_at_preserved_and_editable_with_normalization(self):
+        payload = ib.ItemPayload(
+            title="历史对话测试",
+            training_type="SFT",
+            status="draft",
+            created_at="2026-06-08T00:53:15.761721+08:00",
+            turns=[
+                ib.TurnPayload(role="user", edited_response="早"),
+                ib.TurnPayload(role="assistant", is_trainable=True, edited_response="早"),
+            ],
+        )
+        with ib.get_conn(self.db_path) as conn:
+            created = ib._save_item_core(conn, payload, existing_id=None)
+            self.assertEqual(created["created_at"], "2026-06-08T00:53:15+08:00")
+
+            # Editing allows correcting dialog timestamp via datetime-local format
+            payload.created_at = "2026-08-13T20:43"
+            updated = ib._save_item_core(conn, payload, existing_id=created["id"])
+            self.assertEqual(updated["created_at"], "2026-08-13T20:43:00+08:00")
+
 
 if __name__ == "__main__":
     unittest.main()

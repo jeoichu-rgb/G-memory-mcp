@@ -154,6 +154,29 @@ def now_iso() -> str:
     return datetime.now(TZ_CN).isoformat(timespec="seconds")
 
 
+def normalize_iso_cn(ts: Optional[str]) -> str:
+    """Normalize an incoming timestamp (ISO, datetime-local, or UTC Z) to
+    YYYY-MM-DDTHH:MM:SS+08:00 so date grouping, calendar & sorting align cleanly.
+    """
+    if not ts:
+        return ""
+    s = str(ts).strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=TZ_CN)
+        else:
+            dt = dt.astimezone(TZ_CN)
+        return dt.isoformat(timespec="seconds")
+    except Exception:
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?", s)
+        if m:
+            return f"{m.group(1)}T{m.group(2)}:{m.group(3) or '00'}+08:00"
+        return ""
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
 
@@ -1166,12 +1189,12 @@ def _save_item_core(conn: sqlite3.Connection, payload: ItemPayload, existing_id:
         old = conn.execute("SELECT created_at FROM imprint_items WHERE id = ?", (existing_id,)).fetchone()
         if not old:
             raise HTTPException(status_code=404, detail="素材不存在")
-        created_at = old["created_at"]
+        created_at = normalize_iso_cn(payload.created_at) or old["created_at"]
         conn.execute(
             """
             UPDATE imprint_items
             SET title = ?, source_type = ?, source_meta = ?, topic_id = ?,
-                categories = ?, target = ?, training_type = ?, status = ?, updated_at = ?
+                categories = ?, target = ?, training_type = ?, status = ?, created_at = ?, updated_at = ?
             WHERE id = ?
             """,
             (
@@ -1183,6 +1206,7 @@ def _save_item_core(conn: sqlite3.Connection, payload: ItemPayload, existing_id:
                 target,
                 training,
                 status,
+                created_at,
                 ts,
                 existing_id,
             ),
@@ -1190,7 +1214,7 @@ def _save_item_core(conn: sqlite3.Connection, payload: ItemPayload, existing_id:
         conn.execute("DELETE FROM imprint_turns WHERE item_id = ?", (existing_id,))
         conn.execute("DELETE FROM preference_pairs WHERE item_id = ?", (existing_id,))
     else:
-        created_at = payload.created_at or ts
+        created_at = normalize_iso_cn(payload.created_at) or ts
         conn.execute(
             """
             INSERT INTO imprint_items (
