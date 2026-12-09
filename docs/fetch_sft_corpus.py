@@ -35,24 +35,31 @@ CORE_SUBS = [
     "asklinguistics",
 ]
 
-# 3 个风味混合池板块（每组轮换抽 2 题，且同组不重复子板块）
+# 4 个风味混合池板块（共 80 题：writing 28 / etymology 24 / stack_workplace 20 / musictheory 8，每组抽 2 题且同组不重复）
 MIX_SUBS = [
     "writing",
-    "asksciencefiction",
     "etymology",
+    "stack_workplace",
+    "musictheory",
 ]
+
+# 非 reddit 路径的 SHP-2 子集映射（默认走 reddit/{sub}）
+SHP2_PATH_BY_SUB = {
+    "stack_workplace": "stackexchange/stack_workplace",
+}
 
 # 流式读取上限（MB）：大板块扫足够多独立帖子挑头部，小板块扫全量
 STREAM_MB_BY_SUB = {
     "changemyview": 45,
     "askphilosophy": 45,
     "askeconomics": 25,
-    "askhistorians": 60,
-    "asksocialscience": 25,
+    "askhistorians": 75,
+    "asksocialscience": 30,
     "asklinguistics": 20,
     "writing": 45,
-    "asksciencefiction": 60,
     "etymology": 15,
+    "stack_workplace": 40,
+    "musictheory": 25,
 }
 
 # 各板块最高赞最低门槛
@@ -64,11 +71,12 @@ MIN_SCORE_BY_SUB = {
     "asksocialscience": 15,
     "asklinguistics": 10,
     "writing": 20,
-    "asksciencefiction": 40,
     "etymology": 6,
+    "stack_workplace": 25,
+    "musictheory": 20,
 }
 
-# 版务/删评/置顶公告过滤词
+# 版务/删评/置顶公告/指路假高赞/纯追问过滤词
 MOD_BLACKLIST = [
     "mod-team",
     "modmail",
@@ -89,6 +97,20 @@ MOD_BLACKLIST = [
     "comments have been removed",
     "[deleted]",
     "[removed]",
+    "below standard",
+    "accumulating multiple",
+    "while we're waiting",
+    "while you wait",
+    "similar question by /u/",
+    "similar questions",
+    "answered a similar question",
+    "previously answered",
+    "can i expand this question",
+    "as a relevant follow up",
+    "follow-up question",
+    "follow up question",
+    "more can always be said on this",
+    "i am sure more will comment on this",
 ]
 
 # 帖子标题/正文版务水贴过滤词
@@ -196,7 +218,8 @@ def is_similar_topic(q1: str, q2: str, threshold: float = 0.55) -> bool:
 
 
 def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
-    url = f"https://huggingface.co/datasets/stanfordnlp/SHP-2/resolve/main/reddit/{sub}/train.json"
+    sub_path = SHP2_PATH_BY_SUB.get(sub, f"reddit/{sub}")
+    url = f"https://huggingface.co/datasets/stanfordnlp/SHP-2/resolve/main/{sub_path}/train.json"
     max_bytes = STREAM_MB_BY_SUB.get(sub, 30) * 1024 * 1024
     min_score = MIN_SCORE_BY_SUB.get(sub, 15)
 
@@ -204,7 +227,7 @@ def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
     posts: Dict[str, Dict] = {}
     read_bytes = 0
 
-    print(f"[SHP-2] Streaming reddit/{sub} (up to {STREAM_MB_BY_SUB.get(sub, 30)} MB)...", flush=True)
+    print(f"[SHP-2] Streaming {sub_path} (up to {STREAM_MB_BY_SUB.get(sub, 30)} MB)...", flush=True)
     with urllib.request.urlopen(req, timeout=60) as resp:
         for raw_line in resp:
             read_bytes += len(raw_line)
@@ -218,7 +241,7 @@ def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
             pid = row.get("post_id")
             if not pid:
                 continue
-            hist = normalize_text(row.get("history") or "")
+            hist = normalize_text((row.get("history") or "").replace(" <sep> ", "\n\n").replace("<sep>", "\n\n"))
             if pid not in posts:
                 posts[pid] = {
                     "sub": sub,
@@ -236,6 +259,7 @@ def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
                     if prev is None or score > prev["score"]:
                         posts[pid]["comments"][cid] = {"cid": cid, "score": score, "text": text}
 
+    cmv_extra_exclude = ["pixar", "toy story", "disney", "harry potter", "game of thrones", "lord of the rings", "anime", "manga"]
     candidates = []
     for pid, p in posts.items():
         hist = p["history"]
@@ -246,7 +270,7 @@ def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
             continue
         if any(bad in hl for bad in POST_META_BLACKLIST):
             continue
-        if sub in ("asksciencefiction", "changemyview") and any(kw in hl for kw in SCIFI_EXCLUDE_KEYWORDS):
+        if sub in ("asksciencefiction", "changemyview") and any(kw in hl for kw in SCIFI_EXCLUDE_KEYWORDS + cmv_extra_exclude):
             continue
         if sub == "writing" and any(kw in hl for kw in WRITING_EXCLUDE_KEYWORDS):
             continue
@@ -260,6 +284,9 @@ def fetch_shp2_subreddit(sub: str, target_count: int) -> List[Dict]:
             if tl.count("http") > 2:
                 continue
             if any(bad in tl for bad in MOD_BLACKLIST):
+                continue
+            # 过滤纯指路贴/追问短评（带 /u/ 或 reddit 链接且偏短）
+            if ("/u/" in tl or "reddit.com/r/" in tl) and len(t) < 750:
                 continue
             valid_cmts.append(c)
 
@@ -323,40 +350,33 @@ def build_shp2_groups(num_groups: int = 40) -> Tuple[List[List[Dict]], Dict[str,
     for sub in CORE_SUBS:
         core_pools[sub] = fetch_shp2_subreddit(sub, target_count=num_groups)
 
-    # 混合池目标：writing 32, asksciencefiction 32, etymology 24（总量 88 > 80，保证足够轮换）
-    mix_targets = {
-        "writing": max(32, num_groups),
-        "asksciencefiction": max(32, num_groups),
-        "etymology": min(24, num_groups),
-    }
+    # 混合池目标（40 组共 80 题）：writing 28, etymology 24, stack_workplace 20, musictheory 8
+    total_mix = num_groups * 2
+    if num_groups == 40:
+        mix_targets = {
+            "writing": 28,
+            "etymology": 24,
+            "stack_workplace": 20,
+            "musictheory": 8,
+        }
+    else:
+        w_cnt = round(total_mix * 28 / 80)
+        e_cnt = round(total_mix * 24 / 80)
+        s_cnt = round(total_mix * 20 / 80)
+        m_cnt = max(0, total_mix - w_cnt - e_cnt - s_cnt)
+        mix_targets = {
+            "writing": w_cnt,
+            "etymology": e_cnt,
+            "stack_workplace": s_cnt,
+            "musictheory": m_cnt,
+        }
+
     mix_pools: Dict[str, List[Dict]] = {}
     for sub in MIX_SUBS:
         mix_pools[sub] = fetch_shp2_subreddit(sub, target_count=mix_targets[sub])
 
-    # 按 3 个子池两两轮换配对：(writing, scifi), (writing, etymology), (scifi, etymology)
-    mix_pairs = [
-        ("writing", "asksciencefiction"),
-        ("writing", "etymology"),
-        ("asksciencefiction", "etymology"),
-    ]
     mix_idx = {s: 0 for s in MIX_SUBS}
-
-    def pop_mix(preferred: str, exclude: Optional[str] = None) -> Optional[Dict]:
-        order = [preferred] + [s for s in MIX_SUBS if s != preferred]
-        for s in order:
-            if s == exclude:
-                continue
-            if mix_idx[s] < len(mix_pools[s]):
-                item = mix_pools[s][mix_idx[s]]
-                mix_idx[s] += 1
-                return item
-        # 实在不够时允许同子池兜底
-        for s in order:
-            if mix_idx[s] < len(mix_pools[s]):
-                item = mix_pools[s][mix_idx[s]]
-                mix_idx[s] += 1
-                return item
-        return None
+    rem_quota = {s: min(mix_targets[s], len(mix_pools[s])) for s in MIX_SUBS}
 
     groups: List[List[Dict]] = []
     counts: Dict[str, int] = {s: 0 for s in CORE_SUBS + MIX_SUBS}
@@ -369,15 +389,16 @@ def build_shp2_groups(num_groups: int = 40) -> Tuple[List[List[Dict]], Dict[str,
                 group_items.append(item)
                 counts[sub] += 1
 
-        p1, p2 = mix_pairs[g % len(mix_pairs)]
-        m1 = pop_mix(p1)
-        if m1:
-            group_items.append(m1)
-            counts[m1["sub"]] += 1
-        m2 = pop_mix(p2, exclude=m1["sub"] if m1 else None)
-        if m2:
-            group_items.append(m2)
-            counts[m2["sub"]] += 1
+        # 每次选剩余配额最多的两个不同风味板块，保证均匀分布且同组不重复
+        avail = [s for s in MIX_SUBS if rem_quota[s] > 0 and mix_idx[s] < len(mix_pools[s])]
+        avail.sort(key=lambda s: (rem_quota[s], -MIX_SUBS.index(s)), reverse=True)
+        picked_subs = avail[:2]
+        for s in picked_subs:
+            item = mix_pools[s][mix_idx[s]]
+            mix_idx[s] += 1
+            rem_quota[s] -= 1
+            group_items.append(item)
+            counts[s] += 1
 
         groups.append(group_items)
 
@@ -389,11 +410,11 @@ def render_shp2_markdown(groups: List[List[Dict]], counts: Dict[str, int]) -> st
     dual_items = sum(1 for g in groups for x in g if x.get("has_dual"))
 
     lines = [
-        "# SHP-2 思维标杆语料底稿（40 组 · 320 条）",
+        f"# SHP-2 思维标杆语料底稿（{len(groups)} 组 · {total_items} 条）",
         "",
-        "> 来源：`stanfordnlp/SHP-2`（Reddit 高赞人类思辨语料）",
+        "> 来源：`stanfordnlp/SHP-2`（Reddit & StackExchange 高赞人类思辨语料）",
         f"> 总计：**{len(groups)} 组 / {total_items} 条**（其中双高赞视角：**{dual_items} 条**，占比 {dual_items * 100 // max(1, total_items)}%）",
-        "> 分组结构：每组 8 题 = 6 主力思辨板块（`changemyview` / `askphilosophy` / `askeconomics` / `askhistorians` / `asksocialscience` / `asklinguistics`）各 1 题 + 风味混合池（`writing` / 去漫威星战超英的 `asksciencefiction` / `etymology`）轮换 2 题。",
+        "> 分组结构：每组 8 题 = 6 主力思辨板块（`changemyview` / `askphilosophy` / `askeconomics` / `askhistorians` / `asksocialscience` / `asklinguistics`）各 1 题 + 风味混合池（`writing` / `etymology` / `stack_workplace` 情商与边界 / `musictheory` 音乐审美）轮换 2 题。",
         "> 使用说明：每条作为幕后参考底稿，由承载目标语域与身份认同的模型消化核心切入点后直接重答提问，入库时移除原回答与任何无意义句末反问。",
         "",
         "## 板块分布统计",
