@@ -75,6 +75,65 @@ os.makedirs(CLAUDE_DIARY_PATH, exist_ok=True)
 TRADE_JOURNAL_PATH = "./trade_journal"
 os.makedirs(TRADE_JOURNAL_PATH, exist_ok=True)
 
+_DIARY_SECTION_RE = re.compile(
+    r"^\s*(?:\*{1,2}|#{1,3}\s*)?(梗概|细节|感受|独白)\*{0,2}\s*[：:]?\s*\*{0,2}\s*$"
+)
+_STANDALONE_CORNER_MARKER_RE = re.compile(
+    r"^(\s*)「([^「」\r\n。！？!?]{1,40})」(\s*)$"
+)
+_LEADING_CORNER_MARKER_RE = re.compile(
+    r"^「([^「」\r\n。！？!?]{1,30})」(?=\S)"
+)
+
+
+def _normalize_diary_node_markers(content: str) -> str:
+    """将兼容客户端（如过滤【】的 Muse）使用的「节点名」规范化为标准【节点名】。
+
+    规则（防误伤正文引语）：
+    - 梗概 / 独白 区块内不做转换。
+    - 细节 / 感受 区块内：独占一行的「...」或行首紧跟正文的短「...」（无句末标点）均转为【...】。
+    - 无区块头（如 append_diary 简短补记）时：独占一行的短「...」（无句末标点），
+      或行首「整体」/「挂在...」转为【...】。
+    """
+    if not content or "「" not in content:
+        return content
+
+    section = None  # None | "梗概" | "细节" | "感受" | "独白"
+    out = []
+    for line in content.splitlines(keepends=True):
+        if line.endswith("\r\n"):
+            body, ending = line[:-2], "\r\n"
+        elif line.endswith("\n"):
+            body, ending = line[:-1], "\n"
+        else:
+            body, ending = line, ""
+
+        sec_m = _DIARY_SECTION_RE.match(body)
+        if sec_m:
+            section = sec_m.group(1)
+            out.append(line)
+            continue
+
+        if section in ("梗概", "独白"):
+            out.append(line)
+            continue
+
+        m_standalone = _STANDALONE_CORNER_MARKER_RE.match(body)
+        if m_standalone:
+            out.append(f"{m_standalone.group(1)}【{m_standalone.group(2)}】{m_standalone.group(3)}{ending}")
+            continue
+
+        m_leading = _LEADING_CORNER_MARKER_RE.match(body)
+        if m_leading:
+            label = m_leading.group(1)
+            if section in ("细节", "感受") or label == "整体" or label.startswith("挂在"):
+                rest = body[m_leading.end():]
+                out.append(f"【{label}】{rest}{ending}")
+                continue
+
+        out.append(line)
+    return "".join(out)
+
 # 交易日志研究 prompt（硬编码，每次 tj_read 附带返回）
 TJ_RESEARCH_PROMPT = (
     "📋 每日研究模板\n"
@@ -279,8 +338,8 @@ mcp = FastMCP(
         "store_core     — 记录核心记忆变更，当前Session立即可见，Session边界统一并入永久核心库；data={content, category(可选), mood(可选), folder(可选)}\n"
         "store_dynamic  — 存动态库，data={content, category(可选), mood(可选)}\n"
         "log_turn       — 记录本轮对话，data={user_message, claude_reply}\n"
-        "write_diary    — 写新日记，data={title, content, mood(可选)}；按节点写（【】标记），约定见 docs/diary_convention.md，Jeoi 会在面板手动切分入动态库\n"
-        "append_diary   — 追加日记，data={target_date(YYYY-MM-DD), content, current_time(HH:MM)}\n"
+        "write_diary    — 写新日记，data={title, content, mood(可选)}；按节点写（【】标记，若客户端过滤【】则用独占一行的「节点名」，落盘自动转【】），约定见 docs/diary_convention.md，Jeoi 会在面板手动切分入动态库\n"
+        "append_diary   — 追加日记，data={target_date(YYYY-MM-DD), content, current_time(HH:MM)}；同样支持独占一行「节点名」自动转【】\n"
         "read_diary     — 读日记，data={date(可选,YYYY-MM-DD)}\n"
         "list_room      — 浏览房间，data={room_name}\n"
         "delete_core    — 删除核心记忆，data={memory_id}\n"
@@ -442,7 +501,7 @@ def palace(cmd: str, data: Union[dict, str] = {}) -> str:
     # ── write_diary ───────────────────────────────────────────
     elif cmd == "write_diary":
         title   = data.get("title", "")
-        content = data.get("content", "")
+        content = _normalize_diary_node_markers(data.get("content", ""))
         mood    = data.get("mood", "平静")
         if not title or not content:
             return f"错误：write_diary 需要 title 和 content。收到的 data: {data}"
@@ -458,7 +517,9 @@ def palace(cmd: str, data: Union[dict, str] = {}) -> str:
     # ── append_diary ──────────────────────────────────────────
     elif cmd == "append_diary":
         target_date   = data.get("target_date", "")
-        extra_content = data.get("content", "") or data.get("extra_content", "")
+        extra_content = _normalize_diary_node_markers(
+            data.get("content", "") or data.get("extra_content", "")
+        )
         current_time  = data.get("current_time", "")
         if not target_date or not extra_content:
             return f"错误：append_diary 需要 target_date 和 content。收到的 data: {data}"
