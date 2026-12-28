@@ -156,7 +156,10 @@ TJ_RESEARCH_PROMPT = (
     "palace(cmd=\"tj_write\", data={\n"
     "  \"title\": \"YYYY-MM-DD 收盘报告\",\n"
     "  \"market\": {\"indices\": \"\", \"fear_greed\": \"\", \"narrative\": \"\", "
-    "\"breadth\": \"\", \"sector_rotation\": \"\", \"policy\": \"\"},\n"
+    "\"breadth\": \"\", \"sector_rotation\": \"\", \"world_events\": \"\", \"policy\": \"\"},\n"
+    "（market 各字段都可省略或留空：前端只渲染有内容的字段，空字段整行不出现，不要写「暂无」「无」之类占位。"
+    "narrative 只写大盘总体、不罗列个股涨跌（异常大涨大跌除外），个股涨跌只写进 positions；"
+    "world_events 写当天影响美股的世界大事及其传导到的板块/资产，没有够格的大事就留空省略，不要硬凑）\n"
     "  \"positions\": [\n"
     "    [\"NIO\", \"$5.20\", \"-3.2%\", \"HOLD\", ...],\n"
     "    [\"AAPL\", \"$180\", \"+1.2%\", \"BUY\", ...]\n"
@@ -1045,12 +1048,18 @@ def palace(cmd: str, data: Union[dict, str] = {}) -> str:
             # 市场环境
             mkt = d.get("market")
             if mkt:
-                parts.append("\n### 市场环境")
+                _placeholders = {"暂无", "暂时没有", "没有", "无", "无数据", "暂缺", "N/A", "n/a", "-", "—", "–"}
+                _mkt_lines = []
                 for key, label in [("indices",""), ("fear_greed","Fear & Greed"),
                                    ("narrative","核心驱动"), ("breadth","市场广度"),
-                                   ("sector_rotation","板块轮动"), ("policy","政策方向")]:
-                    if mkt.get(key):
-                        parts.append(f"**{label}：** {mkt[key]}" if label else f"**{mkt[key]}**")
+                                   ("sector_rotation","板块轮动"), ("world_events","世界大事"),
+                                   ("policy","政策方向")]:
+                    _v = mkt.get(key)
+                    if _v is not None and str(_v).strip() and str(_v).strip() not in _placeholders:
+                        _mkt_lines.append(f"**{label}：** {_v}" if label else f"**{_v}**")
+                if _mkt_lines:
+                    parts.append("\n### 市场环境")
+                    parts.extend(_mkt_lines)
             # 标的分析
             pos_list = d.get("positions")
             if pos_list:

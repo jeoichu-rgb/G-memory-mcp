@@ -600,16 +600,25 @@ function actionClass(a){
 
 function renderStructured(d){
   let h = '';
+  // 字段有实际内容才渲染：空字符串、纯空格或「暂无/无」之类占位一律视为没写，整行不出现
+  const hasVal = v => {
+    if(v == null) return false;
+    const s = String(v).trim();
+    if(!s) return false;
+    return !/^(暂无|暂时没有|没有|无|无数据|暂缺|N\/?A|-|—|–)$/i.test(s);
+  };
   // 市场环境
   if(d.market){
-    h += '<div class="tj-section"><div class="tj-section-title">市场环境</div>';
-    if(d.market.indices) h += `<div class="market-indices">${esc(d.market.indices)}</div>`;
     const mf = [['fear_greed','Fear & Greed'],['narrative','核心驱动'],['breadth','市场广度'],
-                ['sector_rotation','板块轮动（本周）'],['policy','政策方向变化']];
-    for(const [k,label] of mf){
-      if(d.market[k]) h += `<div class="market-field"><strong>${label}：</strong> ${esc(d.market[k])}</div>`;
+                ['sector_rotation','板块轮动（本周）'],['world_events','世界大事'],['policy','政策方向变化']];
+    if(hasVal(d.market.indices) || mf.some(([k]) => hasVal(d.market[k]))){
+      h += '<div class="tj-section"><div class="tj-section-title">市场环境</div>';
+      if(hasVal(d.market.indices)) h += `<div class="market-indices">${esc(d.market.indices)}</div>`;
+      for(const [k,label] of mf){
+        if(hasVal(d.market[k])) h += `<div class="market-field"><strong>${label}：</strong> ${esc(d.market[k])}</div>`;
+      }
+      h += '</div>';
     }
-    h += '</div>';
   }
   // 标的分析
   if(d.positions && d.positions.length){
@@ -629,7 +638,7 @@ function renderStructured(d){
         ['如果现在只有现金，会在当前价格买吗？', p.would_buy_now],
       ];
       for(const [label, val] of rows){
-        if(val != null && val !== '' && val !== undefined){
+        if(hasVal(val)){
           h += `<tr><td>${label}</td><td>${esc(String(val))}</td></tr>`;
         }
       }
@@ -638,26 +647,26 @@ function renderStructured(d){
     h += '</div>';
   }
   // 自由内容（向后兼容）
-  if(d.content){
+  if(hasVal(d.content)){
     h += '<div class="tj-section"><div class="md">' + marked.parse(d.content) + '</div></div>';
   }
   // 明天具体做什么
-  if(d.conclusion){
+  if(hasVal(d.conclusion)){
     h += '<div class="tj-section"><div class="tj-section-title">明天具体做什么？</div>';
     h += '<div class="conclusion-box md">' + marked.parse(d.conclusion) + '</div></div>';
   }
   // 与SPY比较
-  if(d.spy_comparison){
+  if(hasVal(d.spy_comparison)){
     h += '<div class="tj-section"><div class="tj-section-title">与SPY比较</div>';
     h += '<div class="spy-box">' + esc(d.spy_comparison) + '</div></div>';
   }
   // 反思
-  if(d.reflection){
+  if(hasVal(d.reflection)){
     h += '<div class="tj-section"><div class="tj-section-title">反思</div>';
     h += '<div class="reflection-box md">' + marked.parse(d.reflection) + '</div></div>';
   }
   // Erik's notes
-  if(d.erik_notes){
+  if(hasVal(d.erik_notes)){
     h += `<div class="erik"><div class="erik-label">Erik's notes</div><div class="erik-text md">${marked.parse(d.erik_notes)}</div></div>`;
   }
   return h;
