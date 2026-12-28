@@ -156,10 +156,11 @@ TJ_RESEARCH_PROMPT = (
     "palace(cmd=\"tj_write\", data={\n"
     "  \"title\": \"YYYY-MM-DD 收盘报告\",\n"
     "  \"market\": {\"indices\": \"\", \"fear_greed\": \"\", \"narrative\": \"\", "
-    "\"breadth\": \"\", \"sector_rotation\": \"\", \"world_events\": [{\"event\": \"\", \"transmission\": \"\"}], \"policy\": \"\"},\n"
+    "\"breadth\": \"\", \"sector_rotation\": \"\", \"world_events\": [{\"event\": \"\", \"transmission\": [\"\", \"\"]}], \"policy\": \"\"},\n"
     "（market 各字段都可省略或留空：前端只渲染有内容的字段，空字段整行不出现，不要写「暂无」「无」之类占位。"
     "narrative 只写大盘总体、不罗列个股涨跌（异常大涨大跌除外），个股涨跌只写进 positions；"
     "world_events 是列表，有几件大事就写几个 {event, transmission}，前端自动渲染成表格加行；"
+    "transmission 也可以是列表，一件大事有几条传导链就写几条，前端在格子里自动排成子表格；"
     "没有够格的大事就给空列表或省略，不要硬凑）\n"
     "  \"positions\": [\n"
     "    [\"NIO\", \"$5.20\", \"-3.2%\", \"HOLD\", ...],\n"
@@ -1066,6 +1067,8 @@ def palace(cmd: str, data: Union[dict, str] = {}) -> str:
                                 _tr = _e.get("transmission") or _e.get("impact") or ""
                             else:
                                 continue
+                            if isinstance(_tr, list):
+                                _tr = "；".join(str(_t) for _t in _tr if str(_t).strip())
                             if str(_ev).strip() or str(_tr).strip():
                                 _ev_lines.append(f"{_i}. {_ev} —— 传导：{_tr}" if str(_tr).strip() else f"{_i}. {_ev}")
                         if _ev_lines:

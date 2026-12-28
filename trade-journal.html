@@ -242,6 +242,10 @@ textarea.inp{font-family:var(--mono);font-size:12px;resize:vertical;line-height:
 .we-table td{padding:8px 10px 8px 0;font-size:14px;line-height:1.7;vertical-align:top;border-bottom:1px solid var(--border);}
 .we-table tr:last-child td{border-bottom:none;}
 .we-table td:first-child{width:48%;color:var(--text);}
+.we-sub{width:100%;border-collapse:collapse;}
+.we-sub td{padding:4px 0;font-size:14px;line-height:1.7;border-bottom:1px solid var(--border);}
+.we-sub tr:first-child td{padding-top:0;}
+.we-sub tr:last-child td{border-bottom:none;padding-bottom:0;}
 
 .pos-card{
   background:var(--card);border:1px solid var(--border);border-radius:var(--r);
@@ -626,11 +630,21 @@ function renderStructured(d){
           const evs = Array.isArray(v) ? v.map(e => typeof e === 'string'
               ? {event:e, transmission:''}
               : {event:(e && (e.event ?? e.title)) || '', transmission:(e && (e.transmission ?? e.impact)) || ''})
-            .filter(e => hasVal(e.event) || hasVal(e.transmission)) : null;
+            .filter(e => hasVal(e.event) || hasVal(e.transmission) || (Array.isArray(e.transmission) && e.transmission.some(t => hasVal(t)))) : null;
           if(evs && evs.length){
             h += `<div class="market-field"><strong>${label}：</strong><table class="we-table"><tr><th>大事</th><th>消息传导</th></tr>`;
             for(const e of evs){
-              h += `<tr><td>${esc(String(e.event))}</td><td>${esc(String(e.transmission))}</td></tr>`;
+              // 传导可以是多条：列表时在格子里自动排成子表格，一条一行往下拉
+              const trs = Array.isArray(e.transmission)
+                ? e.transmission.filter(t => hasVal(t)).map(t => String(t))
+                : (hasVal(e.transmission) ? [String(e.transmission)] : []);
+              let trHtml = '';
+              if(trs.length > 1){
+                trHtml = '<table class="we-sub">' + trs.map(t => `<tr><td>${esc(t)}</td></tr>`).join('') + '</table>';
+              } else if(trs.length === 1){
+                trHtml = esc(trs[0]);
+              }
+              h += `<tr><td>${esc(String(e.event))}</td><td>${trHtml}</td></tr>`;
             }
             h += '</table></div>';
           } else if(!Array.isArray(v) && hasVal(v)){
