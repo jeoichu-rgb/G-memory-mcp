@@ -161,6 +161,7 @@ TJ_RESEARCH_PROMPT = (
     "narrative 只写大盘总体、不罗列个股涨跌（异常大涨大跌除外），个股涨跌只写进 positions；"
     "world_events 是列表，有几件大事就写几个 {event, transmission}，前端自动渲染成表格加行；"
     "transmission 也可以是列表，一件大事有几条传导链就写几条，前端在格子里自动排成子表格；"
+    "每条传导只写内容本身，不要加「传导1：」「传导2：」这类编号标题，前端靠行分隔、显示时也会自动剥掉编号前缀；"
     "没有够格的大事就给空列表或省略，不要硬凑）\n"
     "  \"positions\": [\n"
     "    [\"NIO\", \"$5.20\", \"-3.2%\", \"HOLD\", ...],\n"
@@ -1068,7 +1069,8 @@ def palace(cmd: str, data: Union[dict, str] = {}) -> str:
                             else:
                                 continue
                             if isinstance(_tr, list):
-                                _tr = "；".join(str(_t) for _t in _tr if str(_t).strip())
+                                import re as _re
+                                _tr = "；".join(_re.sub(r"^传导\s*\d+\s*(?:[（(][^）)]*[）)])?\s*[：:]?\s*", "", str(_t)) for _t in _tr if str(_t).strip())
                             if str(_ev).strip() or str(_tr).strip():
                                 _ev_lines.append(f"{_i}. {_ev} —— 传导：{_tr}" if str(_tr).strip() else f"{_i}. {_ev}")
                         if _ev_lines:
