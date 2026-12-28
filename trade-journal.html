@@ -237,6 +237,11 @@ textarea.inp{font-family:var(--mono);font-size:12px;resize:vertical;line-height:
 .market-indices{font-weight:600;color:var(--text-h);font-size:14px;line-height:1.6;margin-bottom:10px;}
 .market-field{margin-bottom:10px;font-size:14px;line-height:1.7;}
 .market-field strong{color:var(--text-h);font-weight:600;}
+.we-table{width:100%;border-collapse:collapse;margin-top:6px;}
+.we-table th{font-size:13px;color:var(--dim);font-weight:400;text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid var(--border);}
+.we-table td{padding:8px 10px 8px 0;font-size:14px;line-height:1.7;vertical-align:top;border-bottom:1px solid var(--border);}
+.we-table tr:last-child td{border-bottom:none;}
+.we-table td:first-child{width:48%;color:var(--text);}
 
 .pos-card{
   background:var(--card);border:1px solid var(--border);border-radius:var(--r);
@@ -615,6 +620,24 @@ function renderStructured(d){
       h += '<div class="tj-section"><div class="tj-section-title">市场环境</div>';
       if(hasVal(d.market.indices)) h += `<div class="market-indices">${esc(d.market.indices)}</div>`;
       for(const [k,label] of mf){
+        if(k === 'world_events'){
+          // 世界大事：列表格式渲染成表格，有几件大事就几行；字符串旧格式按普通字段渲染
+          const v = d.market[k];
+          const evs = Array.isArray(v) ? v.map(e => typeof e === 'string'
+              ? {event:e, transmission:''}
+              : {event:(e && (e.event ?? e.title)) || '', transmission:(e && (e.transmission ?? e.impact)) || ''})
+            .filter(e => hasVal(e.event) || hasVal(e.transmission)) : null;
+          if(evs && evs.length){
+            h += `<div class="market-field"><strong>${label}：</strong><table class="we-table"><tr><th>大事</th><th>消息传导</th></tr>`;
+            for(const e of evs){
+              h += `<tr><td>${esc(String(e.event))}</td><td>${esc(String(e.transmission))}</td></tr>`;
+            }
+            h += '</table></div>';
+          } else if(!Array.isArray(v) && hasVal(v)){
+            h += `<div class="market-field"><strong>${label}：</strong> ${esc(v)}</div>`;
+          }
+          continue;
+        }
         if(hasVal(d.market[k])) h += `<div class="market-field"><strong>${label}：</strong> ${esc(d.market[k])}</div>`;
       }
       h += '</div>';

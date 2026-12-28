@@ -156,10 +156,11 @@ TJ_RESEARCH_PROMPT = (
     "palace(cmd=\"tj_write\", data={\n"
     "  \"title\": \"YYYY-MM-DD 收盘报告\",\n"
     "  \"market\": {\"indices\": \"\", \"fear_greed\": \"\", \"narrative\": \"\", "
-    "\"breadth\": \"\", \"sector_rotation\": \"\", \"world_events\": \"\", \"policy\": \"\"},\n"
+    "\"breadth\": \"\", \"sector_rotation\": \"\", \"world_events\": [{\"event\": \"\", \"transmission\": \"\"}], \"policy\": \"\"},\n"
     "（market 各字段都可省略或留空：前端只渲染有内容的字段，空字段整行不出现，不要写「暂无」「无」之类占位。"
     "narrative 只写大盘总体、不罗列个股涨跌（异常大涨大跌除外），个股涨跌只写进 positions；"
-    "world_events 写当天影响美股的世界大事及其传导到的板块/资产，没有够格的大事就留空省略，不要硬凑）\n"
+    "world_events 是列表，有几件大事就写几个 {event, transmission}，前端自动渲染成表格加行；"
+    "没有够格的大事就给空列表或省略，不要硬凑）\n"
     "  \"positions\": [\n"
     "    [\"NIO\", \"$5.20\", \"-3.2%\", \"HOLD\", ...],\n"
     "    [\"AAPL\", \"$180\", \"+1.2%\", \"BUY\", ...]\n"
@@ -1055,6 +1056,21 @@ def palace(cmd: str, data: Union[dict, str] = {}) -> str:
                                    ("sector_rotation","板块轮动"), ("world_events","世界大事"),
                                    ("policy","政策方向")]:
                     _v = mkt.get(key)
+                    if key == "world_events" and isinstance(_v, list):
+                        _ev_lines = []
+                        for _i, _e in enumerate(_v, 1):
+                            if isinstance(_e, str):
+                                _ev, _tr = _e, ""
+                            elif isinstance(_e, dict):
+                                _ev = _e.get("event") or _e.get("title") or ""
+                                _tr = _e.get("transmission") or _e.get("impact") or ""
+                            else:
+                                continue
+                            if str(_ev).strip() or str(_tr).strip():
+                                _ev_lines.append(f"{_i}. {_ev} —— 传导：{_tr}" if str(_tr).strip() else f"{_i}. {_ev}")
+                        if _ev_lines:
+                            _mkt_lines.append(f"**{label}：**\n" + "\n".join(_ev_lines))
+                        continue
                     if _v is not None and str(_v).strip() and str(_v).strip() not in _placeholders:
                         _mkt_lines.append(f"**{label}：** {_v}" if label else f"**{_v}**")
                 if _mkt_lines:
